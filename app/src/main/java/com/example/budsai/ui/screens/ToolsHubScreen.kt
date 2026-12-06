@@ -23,8 +23,10 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -50,6 +52,8 @@ import com.example.budsai.data.database.NotificationRecordEntity
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.features.applications.InstalledAppInfo
 import com.example.budsai.features.notifications.LiveNotificationItem
+import com.example.budsai.features.notifications.NotificationTtsState
+import com.example.budsai.features.notifications.PreparedNotificationSpeech
 import com.example.budsai.ui.components.GlassSurfaceCard
 import com.example.budsai.ui.components.LimitationBanner
 import com.example.ui.theme.AmberNotice
@@ -79,7 +83,13 @@ fun ToolsHubScreen(
     onClearNotifications: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenKeyboardSettings: () -> Unit,
-    onShowKeyboardPicker: () -> Unit
+    onShowKeyboardPicker: () -> Unit,
+    ttsQueue: List<PreparedNotificationSpeech> = emptyList(),
+    onSpeakTtsQueue: () -> Unit = {},
+    onClearTtsQueue: () -> Unit = {},
+    notificationTtsState: NotificationTtsState = NotificationTtsState(),
+    onSkipNotificationSpeech: () -> Unit = {},
+    onStopNotificationSpeech: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var appQuery by rememberSaveable { mutableStateOf("") }
@@ -233,6 +243,106 @@ fun ToolsHubScreen(
                 }
 
                 item {
+                    val pendingCount = ttsQueue.count { !it.isSpoken }
+                    GlassSurfaceCard(highlightAccent = notificationTtsState.isSpeaking || pendingCount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Notification TTS Engine",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = cs.onSurface
+                                )
+                                Text(
+                                    text = if (notificationTtsState.isSpeaking && notificationTtsState.activeSpeech != null) {
+                                        "Now speaking (${notificationTtsState.activeLocaleTag}): ${notificationTtsState.activeSpeech.appName} • ${notificationTtsState.activeSpeech.sender}"
+                                    } else if (ttsQueue.isEmpty()) {
+                                        if (listenerConnected) {
+                                            notificationTtsState.statusMessage
+                                        } else {
+                                            "Grant Notification Access to capture incoming messages for TTS."
+                                        }
+                                    } else {
+                                        "$pendingCount unread • ${ttsQueue.size} prepared • ${notificationTtsState.statusMessage}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (notificationTtsState.isSpeaking) cs.primary else cs.onSurfaceVariant
+                                )
+                            }
+                            if (notificationTtsState.isSpeaking) {
+                                Text(
+                                    text = "SPEAKING",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary
+                                )
+                            } else if (listenerConnected) {
+                                Text(
+                                    text = "LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldPulse
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (notificationTtsState.isSpeaking) {
+                                Button(
+                                    onClick = onStopNotificationSpeech,
+                                    modifier = Modifier.testTag("stop_tts_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Stop,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Stop")
+                                }
+                                if (notificationTtsState.pendingQueueSize > 0) {
+                                    OutlinedButton(
+                                        onClick = onSkipNotificationSpeech,
+                                        modifier = Modifier.testTag("skip_tts_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.SkipNext,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Skip (${notificationTtsState.pendingQueueSize})")
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = onSpeakTtsQueue,
+                                    enabled = ttsQueue.isNotEmpty() && !settings.features.privacyMode,
+                                    modifier = Modifier.testTag("read_tts_queue_btn")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (pendingCount > 0) "Read Unread ($pendingCount)" else "Replay Queue")
+                                }
+                                if (ttsQueue.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = onClearTtsQueue,
+                                        modifier = Modifier.testTag("clear_tts_queue_btn")
+                                    ) {
+                                        Text("Clear Queue")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -272,6 +382,23 @@ fun ToolsHubScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = cs.onSurface
                                     )
+                                    if (item.preparedTtsText.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = "TTS Ready (${item.languageMode.name.lowercase().replaceFirstChar { it.uppercase() }}): ${item.preparedTtsText}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (item.isSensitiveOtp) {
+                                        Text(
+                                            text = "Sensitive OTP/code detected",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AmberNotice
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = { onReadNotification(item.sender, item.appName, item.messageText) }

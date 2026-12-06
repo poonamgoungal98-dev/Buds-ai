@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import com.example.budsai.core.audio.TtsState
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.security.PrivacyGuard
+import com.example.budsai.core.system.OemAutoStartHelper
 import com.example.budsai.core.system.ShizukuAutoUnlockReport
 import com.example.budsai.core.system.ShizukuState
 import com.example.budsai.data.database.CustomAliasEntity
@@ -115,7 +116,18 @@ fun SettingsAndPermissionsScreen(
     onPreferredVideoPlayerChange: (PreferredVideoPlayer) -> Unit = {},
     onOpenPdfInBuiltInReaderChange: (Boolean) -> Unit = {},
     onGrantStudyFolder: () -> Unit = {},
-    onReindexLocalFiles: () -> Unit = {}
+    onReindexLocalFiles: () -> Unit = {},
+    onToggleHeadlessDaemonArmed: (Boolean) -> Unit = {},
+    onToggleExcludeFromRecents: (Boolean) -> Unit = {},
+    onToggleVolumeKeyTrigger: (Boolean) -> Unit = {},
+    onToggleShakeTrigger: (Boolean) -> Unit = {},
+    onToggleProximityWaveTrigger: (Boolean) -> Unit = {},
+    onTogglePocketGuard: (Boolean) -> Unit = {},
+    onToggleLowBatteryGuard: (Boolean) -> Unit = {},
+    onToggleFloatingHud: (Boolean) -> Unit = {},
+    onToggleSmartVerify: (Boolean) -> Unit = {},
+    onToggleSkipVerifyForInstantMedia: (Boolean) -> Unit = {},
+    onOpenOemAutoStartSettings: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var newAliasPhrase by rememberSaveable { mutableStateOf("") }
@@ -273,6 +285,20 @@ fun SettingsAndPermissionsScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         SettingSwitchRow(
+                            title = "3-Stage Smart Verify (\"Kya Aap Yeh Kahna Chahte Hain?\")",
+                            subtitle = "Fixes ASR spelling, completes broken commands, checks scope/safety, and asks OK/Haan before running",
+                            checked = settings.smartVerifyEnabled,
+                            onCheckedChange = onToggleSmartVerify,
+                            switchTestTag = "smart_verify_toggle"
+                        )
+                        SettingSwitchRow(
+                            title = "Skip OK for Instant Media Controls",
+                            subtitle = "Runs Play, Pause, Next, Previous, and Volume immediately without asking OK",
+                            checked = settings.skipVerifyForInstantMedia,
+                            onCheckedChange = onToggleSkipVerifyForInstantMedia,
+                            switchTestTag = "skip_media_verify_toggle"
+                        )
+                        SettingSwitchRow(
                             title = "Always Ask Before Opening / Playing",
                             subtitle = "Speaks the best YouTube, PDF, or app match and waits for Haan / Next / Cancel before opening",
                             checked = settings.alwaysAskBeforeOpening,
@@ -400,13 +426,69 @@ fun SettingsAndPermissionsScreen(
                     }
                 }
 
+                // Headless Omni-Agent Daemon & Zero-Mic Hardware Triggers
+                item {
+                    GlassSurfaceCard(highlightAccent = true) {
+                        Text("Headless Daemon & Hardware Triggers", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SettingSwitchRow(
+                            title = "Headless Background Daemon Armed",
+                            subtitle = "Executes commands & shortcuts without ever opening BUDS AI UI",
+                            checked = settings.headlessDaemonArmed,
+                            onCheckedChange = onToggleHeadlessDaemonArmed
+                        )
+                        SettingSwitchRow(
+                            title = "Volume Key Trigger (Long-Press / Double-Press)",
+                            subtitle = "Works via Accessibility Co-Host even when BUDS AI is closed",
+                            checked = settings.volumeKeyTriggerEnabled,
+                            onCheckedChange = onToggleVolumeKeyTrigger
+                        )
+                        SettingSwitchRow(
+                            title = "Floating Robotic HUD Pill",
+                            subtitle = "Compact TYPE_ACCESSIBILITY_OVERLAY confirmation & STOP pill when screen is ON",
+                            checked = settings.floatingHudEnabled,
+                            onCheckedChange = onToggleFloatingHud
+                        )
+                        SettingSwitchRow(
+                            title = "Pocket Guard (Proximity Sensor)",
+                            subtitle = "Pauses Mode 2 hands-free mic inside pocket unless earbuds connected",
+                            checked = settings.pocketGuardEnabled,
+                            onCheckedChange = onTogglePocketGuard
+                        )
+                        SettingSwitchRow(
+                            title = "Low Battery Guard (<= 15%)",
+                            subtitle = "Automatically drops to 0% idle mic when battery <= 15% and not charging",
+                            checked = settings.lowBatteryGuardEnabled,
+                            onCheckedChange = onToggleLowBatteryGuard
+                        )
+                        SettingSwitchRow(
+                            title = "Gentle Shake Trigger (Optional)",
+                            subtitle = "OFF by default — shake phone gently to start 5s headless capture",
+                            checked = settings.shakeTriggerEnabled,
+                            onCheckedChange = onToggleShakeTrigger
+                        )
+                        SettingSwitchRow(
+                            title = "Desk Proximity Double-Wave Trigger (Optional)",
+                            subtitle = "OFF by default — wave twice over top sensor on desk",
+                            checked = settings.proximityWaveTriggerEnabled,
+                            onCheckedChange = onToggleProximityWaveTrigger
+                        )
+                        SettingSwitchRow(
+                            title = "Exclude BUDS AI From Recent Apps",
+                            subtitle = "OFF by default — hides UI window from Recents while daemon stays armed",
+                            checked = settings.excludeFromRecents,
+                            onCheckedChange = onToggleExcludeFromRecents
+                        )
+                    }
+                }
+
                 // Activation Options Card
                 item {
                     GlassSurfaceCard {
                         Text("Activation Methods", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "• Main Dashboard Microphone Orb\n• Home-Screen Quick Mic Widget (add from Android widgets)\n• Foreground Listening Notification Stop control\n• Optional Default Digital Assistant Role",
+                            text = "• Earbuds Button / Volume Key / Quick Settings Tile / Home Widget (Zero-Activity Headless)\n• Main Dashboard Microphone Orb\n• Optional Default Digital Assistant Role",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant
                         )
@@ -453,6 +535,48 @@ fun SettingsAndPermissionsScreen(
                         onAction = onOpenKeyboardSettings
                     )
                 }
+
+                item {
+                    val oemInfo = OemAutoStartHelper.detectDeviceKeepAliveInfo()
+                    GlassSurfaceCard(highlightAccent = true) {
+                        Text(
+                            text = "OEM Background Keep-Alive (${oemInfo.manufacturerDisplay})",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = oemInfo.autoStartStepGuide,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = oemInfo.restrictedSettingsGuide,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberNotice
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onOpenOemAutoStartSettings,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_oem_autostart_btn")
+                            ) {
+                                Text("Open OEM Auto-Start")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppSettings,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("App Info (⋮ Unlock)")
+                            }
+                        }
+                    }
+                }
             }
 
             SettingsTab.PRIVACY -> {
@@ -469,9 +593,9 @@ fun SettingsAndPermissionsScreen(
                         }
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "✓ Accessibility Service: Strictly Absent\n" +
+                            text = "✓ Accessibility Service: 100% Opt-In with Hard Safety Guardrails (blocks Pay/UPI/Delete/Banking)\n" +
                                 "✓ Root Access: Not Used\n" +
-                                "✓ Cloud Account / Paid AI API: None Required\n" +
+                                "✓ Cloud AI Brain: OFF by default (100% offline engine; auto-redacts OTPs & passwords if enabled)\n" +
                                 "✓ Advertising / Tracking SDKs: Zero\n" +
                                 "✓ PDF Files: Read 100% locally via SAF (never uploaded)",
                             style = MaterialTheme.typography.bodyMedium,
@@ -522,7 +646,8 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -536,7 +661,11 @@ private fun SettingSwitchRow(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(modifier = Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier
+        )
     }
 }
 

@@ -42,6 +42,24 @@ enum class PreferredVideoPlayer(val label: String) {
     SYSTEM_CHOOSER("System Chooser")
 }
 
+enum class ActivationMode(val label: String, val badgeText: String, val description: String) {
+    ON_DEMAND_ZERO_MIC(
+        label = "On-Demand (0% Mic)",
+        badgeText = "DAEMON READY • MIC OFF 0%",
+        description = "Mic stays 100% OFF when idle. Trigger via Earbuds button, Volume key, Quick Tile, or optional Shake/Wave."
+    ),
+    DIRECT_HANDS_FREE(
+        label = "Direct Hands-Free",
+        badgeText = "DIRECT HANDS-FREE • SMART VAD",
+        description = "Speak commands directly without any wake word. Duty-cycled soft-voice VAD + strict false-trigger shield + pocket guard."
+    ),
+    WAKE_WORD_OPTIONAL(
+        label = "Wake Word (Optional)",
+        badgeText = "WAKE WORD ARMED",
+        description = "Optional classic 'Hey Gamma' wake-word mode (OFF by default)."
+    )
+}
+
 data class FeatureToggles(
     val voiceRecognition: Boolean = true,
     val bluetoothEngine: Boolean = true,
@@ -103,7 +121,23 @@ data class UserSettings(
     val wakeScreenForOfficialYouTube: Boolean = false,
     val allowedNotificationPackages: Set<String> = DEFAULT_NOTIFICATION_PACKAGES,
     val features: FeatureToggles = FeatureToggles(),
-    val wakeWord: WakeWordSettings = WakeWordSettings()
+    val wakeWord: WakeWordSettings = WakeWordSettings(),
+    // Omni-Agent Headless Daemon & Zero-Wake-Word settings
+    val activationMode: ActivationMode = ActivationMode.ON_DEMAND_ZERO_MIC,
+    val headlessDaemonArmed: Boolean = true,
+    val excludeFromRecents: Boolean = false,
+    val volumeKeyTriggerEnabled: Boolean = true,
+    val shakeTriggerEnabled: Boolean = false,
+    val proximityWaveTriggerEnabled: Boolean = false,
+    val pocketGuardEnabled: Boolean = true,
+    val lowBatteryGuardEnabled: Boolean = true,
+    val followUpWindowSeconds: Int = 6,
+    val floatingHudEnabled: Boolean = true,
+    val hybridAiBrainEnabled: Boolean = false,
+    val hybridAiUserApiKey: String = "",
+    // 3-Stage Command Intelligence & Verification Pipeline settings
+    val smartVerifyEnabled: Boolean = true,
+    val skipVerifyForInstantMedia: Boolean = false
 ) {
     companion object {
         val DEFAULT_NOTIFICATION_PACKAGES = setOf(
@@ -176,6 +210,21 @@ class BudsAiPreferences(private val context: Context) {
         val WAKE_SOFT_VOICE_PRESET = stringPreferencesKey("wake_soft_voice_preset")
         val WAKE_MIC_AUDIO_SOURCE = stringPreferencesKey("wake_mic_audio_source")
         val QUICK_EXECUTE_SAFE_CONTROLS = booleanPreferencesKey("quick_execute_safe_controls")
+
+        val ACTIVATION_MODE = stringPreferencesKey("omni_activation_mode")
+        val HEADLESS_DAEMON_ARMED = booleanPreferencesKey("omni_headless_daemon_armed")
+        val EXCLUDE_FROM_RECENTS = booleanPreferencesKey("omni_exclude_from_recents")
+        val VOLUME_KEY_TRIGGER = booleanPreferencesKey("omni_volume_key_trigger")
+        val SHAKE_TRIGGER = booleanPreferencesKey("omni_shake_trigger")
+        val PROXIMITY_WAVE_TRIGGER = booleanPreferencesKey("omni_proximity_wave_trigger")
+        val POCKET_GUARD = booleanPreferencesKey("omni_pocket_guard")
+        val LOW_BATTERY_GUARD = booleanPreferencesKey("omni_low_battery_guard")
+        val FOLLOW_UP_WINDOW_SEC = intPreferencesKey("omni_follow_up_window_sec")
+        val FLOATING_HUD_ENABLED = booleanPreferencesKey("omni_floating_hud_enabled")
+        val HYBRID_AI_BRAIN_ENABLED = booleanPreferencesKey("omni_hybrid_ai_brain_enabled")
+        val HYBRID_AI_USER_API_KEY = stringPreferencesKey("omni_hybrid_ai_user_api_key")
+        val SMART_VERIFY_ENABLED = booleanPreferencesKey("omni_smart_verify_enabled")
+        val SKIP_VERIFY_INSTANT_MEDIA = booleanPreferencesKey("omni_skip_verify_instant_media")
     }
 
     val settingsFlow: Flow<UserSettings> = context.budsAiDataStore.data.map { prefs ->
@@ -249,7 +298,23 @@ class BudsAiPreferences(private val context: Context) {
                 micAudioSource = prefs[Keys.WAKE_MIC_AUDIO_SOURCE]?.let {
                     runCatching { MicAudioSourceOption.valueOf(it) }.getOrNull()
                 } ?: MicAudioSourceOption.VOICE_RECOGNITION
-            )
+            ),
+            activationMode = prefs[Keys.ACTIVATION_MODE]?.let {
+                runCatching { ActivationMode.valueOf(it) }.getOrNull()
+            } ?: ActivationMode.ON_DEMAND_ZERO_MIC,
+            headlessDaemonArmed = prefs[Keys.HEADLESS_DAEMON_ARMED] ?: true,
+            excludeFromRecents = prefs[Keys.EXCLUDE_FROM_RECENTS] ?: false,
+            volumeKeyTriggerEnabled = prefs[Keys.VOLUME_KEY_TRIGGER] ?: true,
+            shakeTriggerEnabled = prefs[Keys.SHAKE_TRIGGER] ?: false,
+            proximityWaveTriggerEnabled = prefs[Keys.PROXIMITY_WAVE_TRIGGER] ?: false,
+            pocketGuardEnabled = prefs[Keys.POCKET_GUARD] ?: true,
+            lowBatteryGuardEnabled = prefs[Keys.LOW_BATTERY_GUARD] ?: true,
+            followUpWindowSeconds = (prefs[Keys.FOLLOW_UP_WINDOW_SEC] ?: 6).coerceIn(4, 8),
+            floatingHudEnabled = prefs[Keys.FLOATING_HUD_ENABLED] ?: true,
+            hybridAiBrainEnabled = prefs[Keys.HYBRID_AI_BRAIN_ENABLED] ?: false,
+            hybridAiUserApiKey = prefs[Keys.HYBRID_AI_USER_API_KEY] ?: "",
+            smartVerifyEnabled = prefs[Keys.SMART_VERIFY_ENABLED] ?: true,
+            skipVerifyForInstantMedia = prefs[Keys.SKIP_VERIFY_INSTANT_MEDIA] ?: false
         )
     }
 
@@ -463,5 +528,64 @@ class BudsAiPreferences(private val context: Context) {
 
     suspend fun setQuickExecuteSafeControls(enabled: Boolean) {
         context.budsAiDataStore.edit { it[Keys.QUICK_EXECUTE_SAFE_CONTROLS] = enabled }
+    }
+
+    suspend fun setActivationMode(mode: ActivationMode) {
+        context.budsAiDataStore.edit {
+            it[Keys.ACTIVATION_MODE] = mode.name
+            it[Keys.WAKE_ENABLED] = (mode == ActivationMode.WAKE_WORD_OPTIONAL)
+        }
+    }
+
+    suspend fun setHeadlessDaemonArmed(armed: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.HEADLESS_DAEMON_ARMED] = armed }
+    }
+
+    suspend fun setExcludeFromRecents(exclude: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.EXCLUDE_FROM_RECENTS] = exclude }
+    }
+
+    suspend fun setVolumeKeyTriggerEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.VOLUME_KEY_TRIGGER] = enabled }
+    }
+
+    suspend fun setShakeTriggerEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.SHAKE_TRIGGER] = enabled }
+    }
+
+    suspend fun setProximityWaveTriggerEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.PROXIMITY_WAVE_TRIGGER] = enabled }
+    }
+
+    suspend fun setPocketGuardEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.POCKET_GUARD] = enabled }
+    }
+
+    suspend fun setLowBatteryGuardEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.LOW_BATTERY_GUARD] = enabled }
+    }
+
+    suspend fun setFollowUpWindowSeconds(seconds: Int) {
+        context.budsAiDataStore.edit { it[Keys.FOLLOW_UP_WINDOW_SEC] = seconds.coerceIn(4, 8) }
+    }
+
+    suspend fun setFloatingHudEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.FLOATING_HUD_ENABLED] = enabled }
+    }
+
+    suspend fun setHybridAiBrainEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.HYBRID_AI_BRAIN_ENABLED] = enabled }
+    }
+
+    suspend fun setHybridAiUserApiKey(apiKey: String) {
+        context.budsAiDataStore.edit { it[Keys.HYBRID_AI_USER_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setSmartVerifyEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.SMART_VERIFY_ENABLED] = enabled }
+    }
+
+    suspend fun setSkipVerifyForInstantMedia(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.SKIP_VERIFY_INSTANT_MEDIA] = enabled }
     }
 }

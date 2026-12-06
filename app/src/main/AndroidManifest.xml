@@ -31,6 +31,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
@@ -46,6 +47,10 @@
     <!-- Network awareness for optional online speech fallback and browser search -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Offline Daily OS Toolkit: AlarmClock intents & optional Contact fuzzy finder -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- Play-compliant package visibility queries (no restricted QUERY_ALL_PACKAGES) -->
     <queries>
@@ -67,6 +72,13 @@
         <package android:name="org.schabi.newpipe" />
         <package android:name="org.schabi.newpipe.debug" />
         <package android:name="com.google.android.youtube" />
+        <package android:name="com.android.chrome" />
+        <package android:name="com.adobe.reader" />
+        <package android:name="com.google.android.apps.nbu.files" />
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="org.videolan.vlc" />
+        <package android:name="com.mxtech.videoplayer.ad" />
     </queries>
 
     <application
@@ -90,13 +102,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Optional Digital Assistant invocation intent -->
+        </activity>
+
+        <!-- Zero-UI Trampoline Activity for Bluetooth Earbuds Voice Button / System Assist (never opens MainActivity) -->
+        <activity
+            android:name=".budsai.services.HeadlessTriggerActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
-                <action android:name="android.intent.action.ASSIST" />
+                <action android:name="android.intent.action.VOICE_COMMAND" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <intent-filter>
-                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -105,7 +126,8 @@
         <service
             android:name=".budsai.services.BudsAiVoiceService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="false" />
 
         <!-- Command processing service mapping spoken earbud intents to installed app launches via PackageManager -->
         <service
@@ -208,15 +230,26 @@
                 android:resource="@xml/recognition_service" />
         </service>
 
-        <!-- Auto-Start on Boot Receiver (Android 14-16 safe: exempt re-arm or one-tap resume notification) -->
+        <!-- Auto-Start on Boot & Task-Removed Re-Arm Receiver (Android 12-16 compliant, directBootAware) -->
         <receiver
             android:name=".budsai.services.BootCompletedReceiver"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.example.budsai.action.REARM_HEADLESS_DAEMON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Headless Widget & Notification Trigger Receiver (never launches MainActivity) -->
+        <receiver
+            android:name=".budsai.services.HeadlessTriggerReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.budsai.action.HEADLESS_TRIGGER" />
             </intent-filter>
         </receiver>
 

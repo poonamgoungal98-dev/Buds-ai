@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.features.media.ActionOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,19 +22,27 @@ data class LiveNotificationItem(
     val timestamp: Long,
     val isGroup: Boolean,
     val replyAction: Notification.Action?,
-    val remoteInput: RemoteInput?
+    val remoteInput: RemoteInput?,
+    val preparedTtsText: String = "",
+    val languageMode: VoiceLanguageMode = VoiceLanguageMode.HINGLISH,
+    val isSensitiveOtp: Boolean = false
 ) {
     val canDirectReply: Boolean get() = replyAction != null && remoteInput != null
 }
 
 /**
- * In-memory bridge between BudsAiNotificationListenerService and the UI/Command Engine.
- * Holds live RemoteInput handles safely in RAM only so messages can be replied to via official APIs.
+ * In-memory bridge between BudsAiNotificationListenerService and the UI/Command/TTS engines.
+ * Holds live RemoteInput handles and prepared Text-to-Speech notification queue safely in RAM.
  */
 object NotificationBridge {
     private val activeMap = ConcurrentHashMap<String, LiveNotificationItem>()
+    private val ttsQueueMap = ConcurrentHashMap<String, PreparedNotificationSpeech>()
+
     private val _liveNotifications = MutableStateFlow<List<LiveNotificationItem>>(emptyList())
     val liveNotifications: StateFlow<List<LiveNotificationItem>> = _liveNotifications.asStateFlow()
+
+    private val _ttsQueue = MutableStateFlow<List<PreparedNotificationSpeech>>(emptyList())
+    val ttsQueue: StateFlow<List<PreparedNotificationSpeech>> = _ttsQueue.asStateFlow()
 
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected.asStateFlow()
@@ -50,14 +59,37 @@ object NotificationBridge {
         emitSorted()
     }
 
+    fun enqueueForTts(prepared: PreparedNotificationSpeech) {
+        ttsQueueMap[prepared.notificationKey] = prepared
+        emitTtsQueue()
+    }
+
+    fun markSpoken(notificationKey: String) {
+        val current = ttsQueueMap[notificationKey] ?: return
+        ttsQueueMap[notificationKey] = current.copy(isSpoken = true)
+        emitTtsQueue()
+    }
+
+    fun getPendingTtsItems(): List<PreparedNotificationSpeech> =
+        _ttsQueue.value.filter { !it.isSpoken }
+
+    fun clearTtsQueue() {
+        ttsQueueMap.clear()
+        _ttsQueue.value = emptyList()
+    }
+
     fun remove(key: String) {
         activeMap.remove(key)
+        ttsQueueMap.remove(key)
         emitSorted()
+        emitTtsQueue()
     }
 
     fun clearLiveCache() {
         activeMap.clear()
+        ttsQueueMap.clear()
         _liveNotifications.value = emptyList()
+        _ttsQueue.value = emptyList()
     }
 
     fun findBySenderOrKey(recipientOrKey: String): LiveNotificationItem? {
@@ -132,5 +164,11 @@ object NotificationBridge {
         _liveNotifications.value = activeMap.values
             .sortedByDescending { it.timestamp }
             .take(40)
+    }
+
+    private fun emitTtsQueue() {
+        _ttsQueue.value = ttsQueueMap.values
+            .sortedBy { it.timestamp }
+            .takeLast(30)
     }
 }

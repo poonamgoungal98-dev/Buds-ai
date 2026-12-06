@@ -37,8 +37,8 @@
     <string name="recognition_service_label">BUDS AI Speech Recognition</string>
     <string name="boot_resume_channel_name">Boot &amp; Readiness Alerts</string>
     <string name="boot_resume_channel_desc">One-tap prompt to resume Hey Gamma after restarting your phone</string>
-    <string name="boot_resume_title">Tap to Resume Hey Gamma</string>
-    <string name="boot_resume_body">Phone restarted — tap here to re-arm Hey Gamma voice listening safely.</string>
+    <string name="boot_resume_title">Resume Background Listening</string>
+    <string name="boot_resume_body">Device restarted — tap to re-arm BUDS AI Omni-Agent in the background without opening the app.</string>
     <string name="accessibility_agent_label">BUDS AI In-App Voice Agent</string>
-    <string name="accessibility_agent_description">Optional hands-free voice control inside apps (tap buttons, type search text, scroll, read screen, and guided message send with mandatory confirmation). Stays off until you enable it.</string>
+    <string name="accessibility_agent_description">Optional hands-free voice control inside apps (tap buttons, type search text, scroll, read screen, Volume key trigger, floating confirmation HUD, and Seekho macro recorder). Stays off until you enable it.</string>
 </resources>

@@ -1,11 +1,13 @@
 package com.example.budsai
 
 import android.app.Application
+import com.example.budsai.core.agent.HeadlessAgentRuntime
 import com.example.budsai.core.audio.SmartAudioAndTtsEngine
 import com.example.budsai.core.bluetooth.BluetoothAudioManager
 import com.example.budsai.core.bluetooth.BluetoothManager
 import com.example.budsai.core.command.DialogStateMachine
 import com.example.budsai.core.command.NaturalLanguageCommandEngine
+import com.example.budsai.core.command.WorkingContextMemory
 import com.example.budsai.core.language.LanguageManager
 import com.example.budsai.core.permissions.PermissionManager
 import com.example.budsai.core.security.CrashGuard
@@ -18,11 +20,14 @@ import com.example.budsai.data.preferences.BudsAiPreferences
 import com.example.budsai.data.repositories.BudsAiRepository
 import com.example.budsai.features.applications.AppLauncherEngine
 import com.example.budsai.features.applications.InstalledAppIndexer
+import com.example.budsai.features.automation.MacroAndRoutineEngine
 import com.example.budsai.features.files.LocalSmartFileIndexer
 import com.example.budsai.features.media.MediaAndSearchEngine
 import com.example.budsai.features.media.SmartPlaybackExecutor
 import com.example.budsai.features.media.YouTubeSmartSearchEngine
+import com.example.budsai.features.notifications.NotificationTtsEngine
 import com.example.budsai.features.pdf.PdfSmartReaderEngine
+import com.example.budsai.features.toolkit.DailyOsToolkit
 
 class BudsAiApplication : Application() {
 
@@ -40,11 +45,19 @@ class BudsAiApplication : Application() {
         private set
     lateinit var audioTtsEngine: SmartAudioAndTtsEngine
         private set
+    lateinit var notificationTtsEngine: NotificationTtsEngine
+        private set
     lateinit var languageManager: LanguageManager
         private set
     lateinit var commandEngine: NaturalLanguageCommandEngine
         private set
     lateinit var dialogStateMachine: DialogStateMachine
+        private set
+    lateinit var workingContextMemory: WorkingContextMemory
+        private set
+    lateinit var dailyOsToolkit: DailyOsToolkit
+        private set
+    lateinit var macroAndRoutineEngine: MacroAndRoutineEngine
         private set
     lateinit var appLauncherEngine: AppLauncherEngine
         private set
@@ -68,6 +81,8 @@ class BudsAiApplication : Application() {
         private set
     lateinit var smartPlaybackExecutor: SmartPlaybackExecutor
         private set
+    lateinit var headlessRuntime: HeadlessAgentRuntime
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -80,9 +95,13 @@ class BudsAiApplication : Application() {
         bluetoothManager = BluetoothManager(this)
         bluetoothAudioManager = BluetoothAudioManager(this)
         audioTtsEngine = SmartAudioAndTtsEngine(this, bluetoothAudioManager)
+        notificationTtsEngine = NotificationTtsEngine(this)
         languageManager = LanguageManager(this)
         commandEngine = NaturalLanguageCommandEngine()
         dialogStateMachine = DialogStateMachine()
+        workingContextMemory = WorkingContextMemory()
+        dailyOsToolkit = DailyOsToolkit(this)
+        macroAndRoutineEngine = MacroAndRoutineEngine()
         appLauncherEngine = AppLauncherEngine(this)
         installedAppIndexer = InstalledAppIndexer(this).also { it.startMonitoring() }
         mediaAndSearchEngine = MediaAndSearchEngine(this)
@@ -99,10 +118,33 @@ class BudsAiApplication : Application() {
             shizukuCommandRunner = shizukuCommandRunner,
             appLauncherEngine = appLauncherEngine
         )
+        headlessRuntime = HeadlessAgentRuntime(
+            context = this,
+            repository = repository,
+            bluetoothAudioManager = bluetoothAudioManager,
+            audioTtsEngine = audioTtsEngine,
+            commandEngine = commandEngine,
+            workingContextMemory = workingContextMemory,
+            dailyOsToolkit = dailyOsToolkit,
+            macroAndRoutineEngine = macroAndRoutineEngine,
+            appLauncherEngine = appLauncherEngine,
+            installedAppIndexer = installedAppIndexer,
+            mediaAndSearchEngine = mediaAndSearchEngine,
+            youTubeSmartSearchEngine = youTubeSmartSearchEngine,
+            localSmartFileIndexer = localSmartFileIndexer,
+            smartPlaybackExecutor = smartPlaybackExecutor,
+            pdfSmartReaderEngine = pdfSmartReaderEngine,
+            deviceSettingsController = deviceSettingsController,
+            devicePowerMonitor = devicePowerMonitor,
+            shizukuCommandRunner = shizukuCommandRunner,
+            shizukuBridge = shizukuBridge,
+            permissionManager = permissionManager
+        )
     }
 
     override fun onTerminate() {
         super.onTerminate()
+        headlessRuntime.shutdown()
         installedAppIndexer.stopMonitoring()
         smartPlaybackExecutor.stopLocalSongPlayback()
         bluetoothManager.stop()
@@ -111,6 +153,7 @@ class BudsAiApplication : Application() {
         shizukuBridge.stopMonitoring()
         shizukuCommandRunner.stopMonitoring()
         audioTtsEngine.shutdown()
+        notificationTtsEngine.shutdown()
         languageManager.shutdown()
     }
 }

@@ -107,3 +107,91 @@ interface FavoriteAppDao {
     @Query("DELETE FROM favorite_apps")
     suspend fun clearAll()
 }
+
+@Dao
+interface VoiceShortcutDao {
+    @Query("SELECT * FROM voice_shortcuts ORDER BY usageCount DESC, createdAt DESC")
+    fun observeAll(): Flow<List<VoiceShortcutEntity>>
+
+    @Query("SELECT * FROM voice_shortcuts ORDER BY usageCount DESC, createdAt DESC")
+    suspend fun getAllSnapshot(): List<VoiceShortcutEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(shortcut: VoiceShortcutEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(shortcuts: List<VoiceShortcutEntity>)
+
+    @Query("UPDATE voice_shortcuts SET usageCount = usageCount + 1 WHERE id = :id")
+    suspend fun incrementUsage(id: Long)
+
+    @Query("DELETE FROM voice_shortcuts WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM voice_shortcuts")
+    suspend fun clearAll()
+}
+
+@Dao
+interface RecordedMacroDao {
+    @Query("SELECT * FROM recorded_macros ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<RecordedMacroEntity>>
+
+    @Query("SELECT * FROM recorded_macros ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<RecordedMacroEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(macro: RecordedMacroEntity): Long
+
+    @Query("DELETE FROM recorded_macros WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM recorded_macros")
+    suspend fun clearAll()
+}
+
+@Dao
+interface SmartRoutineDao {
+    @Query("SELECT * FROM smart_routines ORDER BY isBuiltIn DESC, name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<SmartRoutineEntity>>
+
+    @Query("SELECT * FROM smart_routines")
+    suspend fun getAllSnapshot(): List<SmartRoutineEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(routine: SmartRoutineEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(routines: List<SmartRoutineEntity>)
+
+    @Query("UPDATE smart_routines SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
+
+    @Query("UPDATE smart_routines SET lastTriggeredAt = :timestamp WHERE id = :id")
+    suspend fun markTriggered(id: String, timestamp: Long)
+
+    @Query("DELETE FROM smart_routines WHERE id = :id AND isBuiltIn = 0")
+    suspend fun deleteCustomById(id: String)
+
+    @Query("DELETE FROM smart_routines WHERE isBuiltIn = 0")
+    suspend fun clearCustom()
+}
+
+@Dao
+interface QuickNoteDao {
+    @Query("SELECT * FROM quick_notes ORDER BY createdAt DESC LIMIT 50")
+    fun observeAll(): Flow<List<QuickNoteEntity>>
+
+    @Query("SELECT * FROM quick_notes ORDER BY createdAt DESC LIMIT 50")
+    suspend fun getAllSnapshot(): List<QuickNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(note: QuickNoteEntity): Long
+
+    @Query("DELETE FROM quick_notes WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM quick_notes")
+    suspend fun clearAll()
+}
+

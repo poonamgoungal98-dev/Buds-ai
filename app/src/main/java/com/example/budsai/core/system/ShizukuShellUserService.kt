@@ -59,12 +59,19 @@ object ShizukuCommandWhitelist {
             }
 
             "appops" -> {
-                // appops set <callerPkg> <allowedOp> allow
-                args.size == 5 &&
+                // 1. Self appops: appops set <callerPkg> <allowedOp> allow
+                val isSelfOp = args.size == 5 &&
                     args[1] == "set" &&
                     args[2] == pkg &&
                     args[3] in ALLOWED_SELF_APPOPS &&
                     args[4] == "allow"
+                // 2. Per-app user control: appops set <safeUserPkg> <RUN_IN_BACKGROUND|RUN_ANY_IN_BACKGROUND|POST_NOTIFICATION> <allow|ignore>
+                val isPerAppControl = args.size == 5 &&
+                    args[1] == "set" &&
+                    ShizukuSystemBridge.isSafePackageToStop(args[2], pkg) &&
+                    args[3] in setOf("RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND", "POST_NOTIFICATION") &&
+                    args[4] in setOf("allow", "ignore")
+                isSelfOp || isPerAppControl
             }
 
             "dumpsys" -> {
@@ -99,12 +106,20 @@ object ShizukuCommandWhitelist {
             }
 
             "settings" -> {
-                // settings put system <screen_brightness|screen_brightness_mode|accelerometer_rotation> <bounded int>
-                if (args.size != 5 || args[1] != "put" || args[2] != "system") return false
-                when (args[3]) {
-                    "screen_brightness" -> args[4].toIntOrNull()?.let { it in 0..255 } == true
-                    "screen_brightness_mode" -> args[4] in setOf("0", "1")
-                    "accelerometer_rotation" -> args[4] in setOf("0", "1")
+                // settings put <system|secure> <key> <bounded value>
+                if (args.size != 5 || args[1] != "put") return false
+                when (args[2]) {
+                    "system" -> when (args[3]) {
+                        "screen_brightness" -> args[4].toIntOrNull()?.let { it in 0..255 } == true
+                        "screen_brightness_mode" -> args[4] in setOf("0", "1")
+                        "accelerometer_rotation" -> args[4] in setOf("0", "1")
+                        "screen_off_timeout" -> args[4].toIntOrNull()?.let { it in 15_000..1_800_000 } == true
+                        else -> false
+                    }
+                    "secure" -> when (args[3]) {
+                        "location_mode" -> args[4] in setOf("0", "3")
+                        else -> false
+                    }
                     else -> false
                 }
             }

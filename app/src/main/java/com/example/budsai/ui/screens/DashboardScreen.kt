@@ -66,6 +66,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.budsai.core.agent.HeadlessDaemonState
+import com.example.budsai.core.agent.MicHardwareBadgeStatus
 import com.example.budsai.core.audio.TtsState
 import com.example.budsai.core.bluetooth.AudioOutputRoute
 import com.example.budsai.core.bluetooth.BluetoothAudioState
@@ -78,6 +80,7 @@ import com.example.budsai.core.voice.SpeechRecognitionMode
 import com.example.budsai.core.voice.SpeechRecognitionState
 import com.example.budsai.core.voice.WakeWordEngineState
 import com.example.budsai.data.database.CommandHistoryEntity
+import com.example.budsai.data.preferences.ActivationMode
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.ui.components.AcousticMicOrb
@@ -91,6 +94,12 @@ import com.example.budsai.viewmodel.AssistantUiState
 import com.example.budsai.viewmodel.WakeActivationStage
 import com.example.ui.theme.AmberNotice
 import com.example.ui.theme.EmeraldPulse
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material3.ButtonDefaults
 
 private val SampleQuickCommands = listOf(
     "Tamma Tamma song YouTube par chalaye",
@@ -106,6 +115,7 @@ private val SampleQuickCommands = listOf(
     "Bluetooth status"
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     assistantState: AssistantUiState,
@@ -137,7 +147,13 @@ fun DashboardScreen(
     onCancelPendingAction: () -> Unit = {},
     onGrantStudyFolder: () -> Unit = {},
     onReindexLocalFiles: () -> Unit = {},
-    onDismissMissingFileBanner: () -> Unit = {}
+    onDismissMissingFileBanner: () -> Unit = {},
+    headlessState: HeadlessDaemonState = HeadlessDaemonState(),
+    shortcutsCount: Int = 0,
+    routinesCount: Int = 0,
+    onSelectActivationMode: (ActivationMode) -> Unit = {},
+    onInstantStopOmniAgent: () -> Unit = {},
+    onTriggerHeadlessCapture: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var typedCommand by rememberSaveable { mutableStateOf("") }
@@ -194,6 +210,108 @@ fun DashboardScreen(
                             contentDescription = "Open Permissions Manager",
                             tint = if (permissions.recordAudioGranted) EmeraldPulse else AmberNotice
                         )
+                    }
+                }
+            }
+        }
+
+        // Headless Omni-Agent Daemon & Zero-Idle-Mic Hardware Status Card
+        item {
+            GlassSurfaceCard(highlightAccent = true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusPill(
+                        label = headlessState.micBadgeStatus.label,
+                        icon = if (headlessState.isMicHardwareOpen) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                        tint = when (headlessState.micBadgeStatus) {
+                            MicHardwareBadgeStatus.MIC_OFF_ZERO_PERCENT -> EmeraldPulse
+                            MicHardwareBadgeStatus.MIC_ACTIVE_CAPTURE,
+                            MicHardwareBadgeStatus.MIC_FOLLOW_UP_WINDOW -> cs.primary
+                            MicHardwareBadgeStatus.SUPPRESSED_BY_GUARD -> AmberNotice
+                            else -> cs.secondary
+                        },
+                        modifier = Modifier.testTag("headless_mic_badge")
+                    )
+                    if (headlessState.isMicHardwareOpen || headlessState.pendingConfirmation != null || ttsState.isSpeaking) {
+                        Button(
+                            onClick = onInstantStopOmniAgent,
+                            colors = ButtonDefaults.buttonColors(containerColor = cs.error),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("instant_barge_in_stop_btn")
+                        ) {
+                            Icon(Icons.Rounded.StopCircle, contentDescription = "Instant Stop", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("STOP")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Headless Omni-Agent runs in background even with screen OFF or app closed — never opens BUDS AI UI on triggers.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+
+                if (!headlessState.guardReason.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = headlessState.guardReason.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberNotice
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ActivationMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.activationMode == mode,
+                            onClick = { onSelectActivationMode(mode) },
+                            label = {
+                                Text(
+                                    when (mode) {
+                                        ActivationMode.ON_DEMAND_ZERO_MIC -> "Mode 1: On-Demand (0% Mic)"
+                                        ActivationMode.DIRECT_HANDS_FREE -> "Mode 2: Direct Hands-Free"
+                                        ActivationMode.WAKE_WORD_OPTIONAL -> "Mode 3: Wake Word"
+                                    }
+                                )
+                            },
+                            modifier = Modifier.testTag("activation_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onNavigateTo("shortcuts") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_my_shortcuts_btn")
+                    ) {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Shortcuts ($shortcutsCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = { onNavigateTo("automation_hub") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_automation_hub_btn")
+                    ) {
+                        Icon(Icons.Rounded.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Routines ($routinesCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

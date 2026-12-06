@@ -48,7 +48,8 @@ class YouTubeSmartSearchEngine {
 
     suspend fun searchBestMatches(
         query: String,
-        qualityModifiers: List<String> = emptyList()
+        qualityModifiers: List<String> = emptyList(),
+        limit: Int = 6
     ): YouTubeSearchDiscoveryResult = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
@@ -85,16 +86,16 @@ class YouTubeSmartSearchEngine {
             )
         }
 
-        val topThree = scoreAndRankCandidates(
+        val rankedTop = scoreAndRankCandidates(
             candidates = parsed,
             query = cleanQuery,
             qualityModifiers = qualityModifiers,
-            limit = 3
+            limit = limit.coerceIn(1, 10)
         )
 
         YouTubeSearchDiscoveryResult(
             query = cleanQuery,
-            topCandidates = topThree,
+            topCandidates = rankedTop,
             usedNetwork = true,
             fallbackMessage = null
         )

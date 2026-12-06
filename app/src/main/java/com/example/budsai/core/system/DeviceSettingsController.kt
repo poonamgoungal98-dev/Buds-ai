@@ -266,6 +266,109 @@ class DeviceSettingsController(
         }
     }
 
+    fun openAppInfoPage(packageName: String, appLabel: String = packageName): ActionOutcome {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", packageName, null)
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            appContext.startActivity(intent)
+            ActionOutcome(true, "Opened App Info & Permissions for $appLabel.")
+        }.getOrElse {
+            ActionOutcome(false, "Could not open App Info for $appLabel.")
+        }
+    }
+
+    suspend fun forceStopApp(packageName: String, appLabel: String): ActionOutcome {
+        if (!ShizukuSystemBridge.isSafePackageToStop(packageName, appContext.packageName)) {
+            return ActionOutcome(false, "Protected system package or BUDS AI cannot be force-stopped.")
+        }
+        if (shizukuCommandRunner.forceStopPackage(packageName)) {
+            return ActionOutcome(true, "Force stopped $appLabel via Shizuku.")
+        }
+        openAppInfoPage(packageName, appLabel)
+        return ActionOutcome(
+            success = false,
+            message = "Opened App Info for $appLabel — connect Shizuku for hands-free force stop."
+        )
+    }
+
+    suspend fun setPerAppBackgroundAllowed(packageName: String, appLabel: String, allowed: Boolean): ActionOutcome {
+        if (shizukuCommandRunner.setPerAppBackgroundAllowed(packageName, allowed)) {
+            return ActionOutcome(
+                true,
+                "Background execution ${if (allowed) "allowed" else "restricted"} for $appLabel via Shizuku."
+            )
+        }
+        openAppInfoPage(packageName, appLabel)
+        return ActionOutcome(false, "Opened App Info for $appLabel to adjust background permissions.")
+    }
+
+    suspend fun setPerAppNotificationsAllowed(packageName: String, appLabel: String, allowed: Boolean): ActionOutcome {
+        if (shizukuCommandRunner.setPerAppNotificationsAllowed(packageName, allowed)) {
+            return ActionOutcome(
+                true,
+                "Notifications ${if (allowed) "enabled" else "muted"} for $appLabel via Shizuku."
+            )
+        }
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(intent) }
+        return ActionOutcome(false, "Opened notification settings for $appLabel.")
+    }
+
+    suspend fun setLocationEnabled(enable: Boolean): ActionOutcome {
+        if (shizukuCommandRunner.setLocationEnabled(enable)) {
+            return ActionOutcome(true, if (enable) "Location turned ON via Shizuku." else "Location turned OFF via Shizuku.")
+        }
+        openSettingsPage("location")
+        return ActionOutcome(false, "Opened Location Settings (connect Shizuku for silent toggle).")
+    }
+
+    suspend fun setScreenTimeoutSeconds(seconds: Int): ActionOutcome {
+        val clampedMs = (seconds.coerceIn(15, 1800)) * 1000
+        if (runCatching { Settings.System.canWrite(appContext) }.getOrDefault(false)) {
+            val ok = runCatching {
+                Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, clampedMs)
+                true
+            }.getOrDefault(false)
+            if (ok) return ActionOutcome(true, "Screen timeout set to ${seconds.coerceIn(15, 1800)} seconds.")
+        }
+        if (shizukuCommandRunner.setScreenTimeoutMs(clampedMs)) {
+            return ActionOutcome(true, "Screen timeout set to ${seconds.coerceIn(15, 1800)} seconds via Shizuku.")
+        }
+        openSettingsPage("display")
+        return ActionOutcome(false, "Opened Display Settings to change screen timeout.")
+    }
+
+    fun setRingerMode(mode: Int): ActionOutcome {
+        val label = when (mode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silent"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+            else -> "Normal"
+        }
+        return runCatching {
+            audioManager.ringerMode = mode
+            ActionOutcome(true, "Ringer mode set to $label.")
+        }.getOrElse {
+            openSettingsPage("sound")
+            ActionOutcome(false, "Opened Sound Settings — grant Do Not Disturb access to switch ringer to $label.")
+        }
+    }
+
+    fun dispatchScreenOffMediaKey(keyCode: Int, label: String): ActionOutcome {
+        return runCatching {
+            val now = android.os.SystemClock.uptimeMillis()
+            audioManager.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0))
+            audioManager.dispatchMediaKeyEvent(android.view.KeyEvent(now, now, android.view.KeyEvent.ACTION_UP, keyCode, 0))
+            ActionOutcome(true, label)
+        }.getOrElse {
+            ActionOutcome(false, "Could not dispatch media key ($label).")
+        }
+    }
+
     companion object {
         fun percentToBrightnessByte(percent: Int): Int {
             val clamped = percent.coerceIn(5, 100)
@@ -278,9 +381,10 @@ class DeviceSettingsController(
                 k.contains("battery") || k.contains("power") -> Intent.ACTION_POWER_USAGE_SUMMARY
                 k.contains("storage") || k.contains("memory") -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
                 k.contains("wifi") || k.contains("wi-fi") -> Settings.ACTION_WIFI_SETTINGS
+                k.contains("hotspot") || k.contains("tether") -> Settings.ACTION_WIRELESS_SETTINGS
                 k.contains("bluetooth") -> Settings.ACTION_BLUETOOTH_SETTINGS
                 k.contains("display") || k.contains("brightness") || k.contains("dark") -> Settings.ACTION_DISPLAY_SETTINGS
-                k.contains("sound") || k.contains("volume") -> Settings.ACTION_SOUND_SETTINGS
+                k.contains("sound") || k.contains("volume") || k.contains("ring") -> Settings.ACTION_SOUND_SETTINGS
                 k.contains("accessibility") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
                 k.contains("permission") || k.contains("app") -> Settings.ACTION_APPLICATION_SETTINGS
                 k.contains("notification") -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS

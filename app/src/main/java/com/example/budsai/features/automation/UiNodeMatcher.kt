@@ -18,8 +18,14 @@ data class UiNodeSnapshot(
     val isFocused: Boolean = false,
     val isVisibleToUser: Boolean = true,
     val centerX: Float = 0f,
-    val centerY: Float = 0f
+    val centerY: Float = 0f,
+    val boundsLeft: Int = 0,
+    val boundsTop: Int = 0,
+    val boundsRight: Int = 0,
+    val boundsBottom: Int = 0
 ) {
+    val widthPx: Int get() = (boundsRight - boundsLeft).coerceAtLeast(0)
+    val heightPx: Int get() = (boundsBottom - boundsTop).coerceAtLeast(0)
     val combinedLabel: String
         get() = listOf(text, contentDescription, hintText)
             .map { it.trim() }

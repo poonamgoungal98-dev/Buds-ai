@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.budsai.core.command.FuzzyPhoneticMatcher
 import com.example.budsai.data.database.PdfDocumentEntity
+import com.example.budsai.features.media.ActionOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,6 +67,8 @@ class LocalSmartFileIndexer(context: Context) {
     private var lastIndexedAtMs: Long = 0L
 
     fun cachedCount(): Int = cachedFiles.size
+
+    fun getCachedFilesSnapshot(): List<IndexedLocalFile> = cachedFiles
 
     fun invalidateCache() {
         lastIndexedAtMs = 0L
@@ -384,8 +387,68 @@ class LocalSmartFileIndexer(context: Context) {
         }
     }
 
-    fun openExternalFileViewer(file: IndexedLocalFile): Boolean {
-        val mime = when (file.extension) {
+    fun openExternalFileViewer(file: IndexedLocalFile): Boolean =
+        openFileInTargetApp(file, targetPackage = null, targetAppLabel = "").success
+
+    /**
+     * Opens [file] with proper MIME type and `FLAG_GRANT_READ_URI_PERMISSION`, explicitly
+     * targeting [targetPackage] (e.g., Adobe Acrobat, VLC, MX Player, Google Files) when
+     * installed, and falling back gracefully to Android's viewer/chooser if unavailable.
+     */
+    fun openFileInTargetApp(
+        file: IndexedLocalFile,
+        targetPackage: String? = null,
+        targetAppLabel: String = ""
+    ): ActionOutcome {
+        val mime = mimeTypeForExtension(file.extension)
+        val uri = Uri.parse(file.uriString)
+
+        if (!targetPackage.isNullOrBlank()) {
+            val targeted = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                setPackage(targetPackage)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val launchedTargeted = runCatching {
+                appContext.startActivity(targeted)
+                true
+            }.getOrDefault(false)
+            if (launchedTargeted) {
+                val appLabel = targetAppLabel.ifBlank { targetPackage.substringAfterLast('.') }
+                return ActionOutcome(true, "Opened ${file.displayName} in $appLabel.")
+            }
+        }
+
+        // Graceful fallback to system default viewer / chooser
+        val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val launchedFallback = runCatching {
+            appContext.startActivity(fallbackIntent)
+            true
+        }.getOrElse {
+            runCatching {
+                val chooser = Intent.createChooser(fallbackIntent, "Open ${file.displayName}").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(chooser)
+                true
+            }.getOrDefault(false)
+        }
+
+        return if (launchedFallback) {
+            val note = if (!targetPackage.isNullOrBlank()) {
+                "$targetAppLabel was unavailable for this file, so opened with your default viewer."
+            } else null
+            ActionOutcome(true, "Opened ${file.displayName}.", limitationNote = note)
+        } else {
+            ActionOutcome(false, "No app found to open ${file.displayName}.")
+        }
+    }
+
+    companion object {
+        fun mimeTypeForExtension(extension: String): String = when (extension.lowercase()) {
             "pdf" -> "application/pdf"
             "docx", "doc" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "txt", "md" -> "text/plain"
@@ -396,17 +459,6 @@ class LocalSmartFileIndexer(context: Context) {
             "zip", "rar", "7z" -> "application/zip"
             else -> "*/*"
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(file.uriString), mime)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        return runCatching {
-            appContext.startActivity(intent)
-            true
-        }.getOrDefault(false)
-    }
-
-    companion object {
         private const val CACHE_TTL_MS = 90_000L
         private const val MAX_CACHED_FILES = 900
         const val MIN_FUZZY_THRESHOLD = 0.60f

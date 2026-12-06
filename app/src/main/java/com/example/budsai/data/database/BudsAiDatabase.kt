@@ -11,9 +11,13 @@ import androidx.room.RoomDatabase
         PdfDocumentEntity::class,
         CustomAliasEntity::class,
         NotificationRecordEntity::class,
-        FavoriteAppEntity::class
+        FavoriteAppEntity::class,
+        VoiceShortcutEntity::class,
+        RecordedMacroEntity::class,
+        SmartRoutineEntity::class,
+        QuickNoteEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class BudsAiDatabase : RoomDatabase() {
@@ -22,6 +26,10 @@ abstract class BudsAiDatabase : RoomDatabase() {
     abstract fun customAliasDao(): CustomAliasDao
     abstract fun notificationRecordDao(): NotificationRecordDao
     abstract fun favoriteAppDao(): FavoriteAppDao
+    abstract fun voiceShortcutDao(): VoiceShortcutDao
+    abstract fun recordedMacroDao(): RecordedMacroDao
+    abstract fun smartRoutineDao(): SmartRoutineDao
+    abstract fun quickNoteDao(): QuickNoteDao
 
     companion object {
         @Volatile

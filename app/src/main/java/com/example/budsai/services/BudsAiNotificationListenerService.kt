@@ -10,6 +10,8 @@ import com.example.budsai.data.database.NotificationRecordEntity
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.features.notifications.LiveNotificationItem
 import com.example.budsai.features.notifications.NotificationBridge
+import com.example.budsai.features.notifications.NotificationTtsPreparer
+import com.example.budsai.features.notifications.PreparedNotificationSpeech
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,8 +21,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Official opt-in Android [NotificationListenerService] that intercepts allowed incoming
- * notifications, preserves official [android.app.RemoteInput] direct-reply handles in RAM,
- * and uses [LanguageManager] to announce messages cleanly through connected earbuds.
+ * notifications across all Android notification styles, preserves official
+ * [android.app.RemoteInput] direct-reply handles in RAM, prepares TTS-safe multilingual speech
+ * payloads in [NotificationBridge.ttsQueue], and announces messages through connected earbuds.
  */
 class BudsAiNotificationListenerService : NotificationListenerService() {
 
@@ -64,23 +67,11 @@ class BudsAiNotificationListenerService : NotificationListenerService() {
     private fun processIncoming(sbn: StatusBarNotification, persist: Boolean) {
         if (sbn.packageName == packageName) return
         val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        if (NotificationTtsPreparer.shouldSkipForTtsCapture(notification)) return
 
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
-        val extras = notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-        val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
-        val messageBody = bigText.ifBlank { shortText }
-        if (title.isBlank() && messageBody.isBlank()) return
-
         val appName = resolveAppLabel(sbn.packageName)
-        val sender = if (conversationTitle.isNotBlank() && title.isNotBlank() && conversationTitle != title) {
-            "$title ($conversationTitle)"
-        } else {
-            title.ifBlank { appName }
-        }
+        val extracted = NotificationTtsPreparer.extractContent(notification, appName) ?: return
 
         val replyPair = extractReplyAction(notification)
 
@@ -95,18 +86,36 @@ class BudsAiNotificationListenerService : NotificationListenerService() {
                 return@launch
             }
 
+            val prepared = NotificationTtsPreparer.prepareForTts(
+                notificationKey = sbn.key,
+                packageName = sbn.packageName,
+                appName = appName,
+                sender = extracted.sender,
+                rawMessage = extracted.messageBody,
+                preferredLanguage = settings.voiceLanguage,
+                timestamp = sbn.postTime,
+                canDirectReply = replyPair != null
+            )
+
             val liveItem = LiveNotificationItem(
                 key = sbn.key,
                 packageName = sbn.packageName,
                 appName = appName,
-                sender = sender,
-                messageText = messageBody.ifBlank { NO_READABLE_TEXT },
+                sender = extracted.sender,
+                messageText = extracted.messageBody,
                 timestamp = sbn.postTime,
-                isGroup = conversationTitle.isNotBlank(),
+                isGroup = extracted.isGroupConversation,
                 replyAction = replyPair?.first,
-                remoteInput = replyPair?.second
+                remoteInput = replyPair?.second,
+                preparedTtsText = prepared.preparedSpeechText,
+                languageMode = prepared.languageMode,
+                isSensitiveOtp = prepared.isSensitiveOtp
             )
             NotificationBridge.upsert(liveItem)
+            if (!isOngoing && extracted.messageBody != NO_READABLE_TEXT) {
+                NotificationBridge.enqueueForTts(prepared)
+            }
+            app.workingContextMemory.ingestNotificationText(extracted.sender, liveItem.messageText)
 
             if (persist) {
                 app.repository.recordNotification(
@@ -114,7 +123,7 @@ class BudsAiNotificationListenerService : NotificationListenerService() {
                         notificationKey = sbn.key,
                         packageName = sbn.packageName,
                         appName = appName,
-                        sender = sender,
+                        sender = extracted.sender,
                         messageText = liveItem.messageText,
                         canDirectReply = liveItem.canDirectReply,
                         isGroupConversation = liveItem.isGroup,
@@ -125,8 +134,8 @@ class BudsAiNotificationListenerService : NotificationListenerService() {
                 announceThroughEarbudsIfEligible(
                     app = app,
                     item = liveItem,
+                    prepared = prepared,
                     isOngoing = isOngoing,
-                    preferredLanguage = settings.voiceLanguage,
                     autoReadEnabled = settings.autoReadIncomingNotifications,
                     notificationReaderEnabled = settings.features.notificationReader,
                     privacyModeEnabled = settings.features.privacyMode,
@@ -141,8 +150,8 @@ class BudsAiNotificationListenerService : NotificationListenerService() {
     private fun announceThroughEarbudsIfEligible(
         app: BudsAiApplication,
         item: LiveNotificationItem,
+        prepared: PreparedNotificationSpeech,
         isOngoing: Boolean,
-        preferredLanguage: VoiceLanguageMode,
         autoReadEnabled: Boolean,
         notificationReaderEnabled: Boolean,
         privacyModeEnabled: Boolean,
@@ -175,25 +184,14 @@ class BudsAiNotificationListenerService : NotificationListenerService() {
         recentAnnouncementTimestamps[dedupeKey] = nowMs
         pruneOldDedupeEntries(nowMs)
 
-        // Detect script/pattern of the message body so English, Hindi & Hinglish messages sound natural
-        val detectedPattern = LanguageManager.detectLanguagePattern(item.messageText)
-        val announcementLanguage = resolveAnnouncementLanguage(preferredLanguage, detectedPattern)
-        val spokenText = formatAnnouncement(
-            appName = item.appName,
-            sender = item.sender,
-            messageText = item.messageText,
-            languageMode = announcementLanguage
-        )
-
-        app.languageManager.configureTts(
-            rate = speechSpeed,
+        app.notificationTtsEngine.configure(
+            speechRate = speechSpeed,
             volume = volume,
             preferredVoiceName = preferredVoiceName
         )
-        app.languageManager.speak(
-            text = spokenText,
-            languageMode = announcementLanguage,
-            flushQueue = false
+        app.notificationTtsEngine.speak(
+            prepared = prepared,
+            interruptCurrent = false
         )
     }
 

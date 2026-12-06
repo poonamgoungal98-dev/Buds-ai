@@ -22,19 +22,34 @@ import com.example.budsai.features.media.ActionOutcome
  */
 class UiActionExecutor(
     private val service: AccessibilityService
-) {
+) : UiAgentDriver {
     private data class IndexedTreeNode(
         val snapshot: UiNodeSnapshot,
         val node: AccessibilityNodeInfo
     )
 
-    fun clickByText(targetLabel: String): ActionOutcome {
+    fun clickByText(targetLabel: String, allowConfirmedSensitive: Boolean = false): ActionOutcome {
         val root = service.rootInActiveWindow
             ?: return ActionOutcome(false, "No active app window available to tap \"$targetLabel\".")
+
+        val activePkg = root.packageName?.toString().orEmpty()
+        if (!allowConfirmedSensitive) {
+            val safety = SafetyGuardrailPolicy.inspectTarget(targetLabel, activePkg)
+            if (safety.isBlocked) {
+                return ActionOutcome(false, safety.reason)
+            }
+        }
 
         val indexed = collectTreeSnapshots(root)
         val match = UiNodeMatcher.findBestClickableMatch(targetLabel, indexed.map { it.snapshot })
             ?: return ActionOutcome(false, "Could not find \"$targetLabel\" on the current screen.")
+
+        if (!allowConfirmedSensitive) {
+            val matchedSafety = SafetyGuardrailPolicy.inspectTarget(match.matchedText, activePkg)
+            if (matchedSafety.isBlocked) {
+                return ActionOutcome(false, matchedSafety.reason)
+            }
+        }
 
         val targetInfo = indexed.firstOrNull { it.snapshot.id == match.node.id }?.node
             ?: return ActionOutcome(false, "Screen changed before tapping \"${match.matchedText}\".")
@@ -53,6 +68,181 @@ class UiActionExecutor(
         }
 
         return ActionOutcome(false, "Found \"${match.matchedText}\" but Android blocked clicking it.")
+    }
+
+    override fun observeScreen(): ScreenGraphSnapshot {
+        val root = service.rootInActiveWindow ?: return ScreenGraphSnapshot(
+            packageName = "",
+            nodes = emptyList(),
+            treeHash = 0
+        )
+        val pkg = root.packageName?.toString().orEmpty()
+        val snapshots = collectTreeSnapshots(root).map { it.snapshot }
+        val hash = AutonomousUiAgentLoop.computeTreeHash(snapshots)
+        val hasPasswordField = snapshots.any {
+            it.className.contains("Password", ignoreCase = true) ||
+                it.hintText.contains("pin", ignoreCase = true) ||
+                it.hintText.contains("password", ignoreCase = true)
+        }
+        return ScreenGraphSnapshot(
+            packageName = pkg,
+            nodes = snapshots,
+            treeHash = hash,
+            isFlagSecure = hasPasswordField && SafetyGuardrailPolicy.inspectTarget("", pkg).isBlocked
+        )
+    }
+
+    override fun clickNode(targetLabel: String): ActionOutcome = clickByText(targetLabel)
+
+    override fun typeIntoField(text: String, submitSearch: Boolean): ActionOutcome =
+        typeText(text, submitSearch)
+
+    override fun pressBack(): ActionOutcome = performBack()
+
+    fun toggleSplitScreen(): ActionOutcome {
+        val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+        return if (ok) ActionOutcome(true, "Toggled split-screen mode.") else ActionOutcome(false, "Split-screen is unavailable for this app.")
+    }
+
+    fun extractFullScreenText(): String {
+        val root = service.rootInActiveWindow ?: return ""
+        val indexed = collectTreeSnapshots(root)
+        return try {
+            UiNodeMatcher.summarizeScreenNodes(indexed.map { it.snapshot }, maxItems = 40, maxChars = 1_600)
+        } finally {
+            recycleNodes(indexed)
+        }
+    }
+
+    fun extractDetailedScreenBlocks(): Pair<String, List<String>> {
+        val root = service.rootInActiveWindow ?: return "" to emptyList()
+        val pkg = root.packageName?.toString().orEmpty()
+        val indexed = collectTreeSnapshots(root)
+        return try {
+            val blocks = indexed.mapNotNull { entry ->
+                val n = entry.snapshot
+                if (!n.isVisibleToUser) return@mapNotNull null
+                val txt = n.text.trim().ifEmpty { n.contentDescription.trim() }
+                txt.takeIf { it.length >= 2 }
+            }
+            pkg to blocks
+        } finally {
+            recycleNodes(indexed)
+        }
+    }
+
+    fun scanNumberedTargets(chromeImageMode: Boolean = false): List<NumberedScreenTarget> {
+        val root = service.rootInActiveWindow ?: return emptyList()
+        val pkg = root.packageName?.toString().orEmpty()
+        val indexed = collectTreeSnapshots(root)
+        return try {
+            UniversalScreenNumberingScanner.scanVisibleTargets(
+                nodes = indexed.map { it.snapshot },
+                packageName = pkg,
+                chromeImageMode = chromeImageMode
+            )
+        } finally {
+            recycleNodes(indexed)
+        }
+    }
+
+    fun findLargestChromePreviewCenter(): Pair<Float, Float>? {
+        val root = service.rootInActiveWindow ?: return null
+        val indexed = collectTreeSnapshots(root)
+        return try {
+            val node = UniversalScreenNumberingScanner.findLargestChromePreviewNode(indexed.map { it.snapshot })
+                ?: return null
+            node.centerX to node.centerY
+        } finally {
+            recycleNodes(indexed)
+        }
+    }
+
+    fun extractVisibleMenuLabels(): List<String> {
+        val root = service.rootInActiveWindow ?: return emptyList()
+        val indexed = collectTreeSnapshots(root)
+        return try {
+            indexed.mapNotNull { it.snapshot }
+                .filter { it.isVisibleToUser && it.combinedLabel.length in 2..60 }
+                .map { it.combinedLabel }
+                .distinct()
+                .take(12)
+        } finally {
+            recycleNodes(indexed)
+        }
+    }
+
+    fun tapAtCoordinates(x: Float, y: Float, label: String = "target"): ActionOutcome {
+        if (x <= 0f || y <= 0f) return ActionOutcome(false, "Invalid coordinates for $label.")
+        val ok = dispatchTapGesture(x, y)
+        return if (ok) ActionOutcome(true, "Tapped $label.") else ActionOutcome(false, "Could not tap $label.")
+    }
+
+    fun longPressAtCoordinates(x: Float, y: Float, durationMs: Long = 850L): ActionOutcome {
+        if (x <= 0f || y <= 0f) return ActionOutcome(false, "Invalid coordinates for long-press.")
+        val ok = dispatchLongPressGesture(x, y, durationMs)
+        return if (ok) ActionOutcome(true, "Long-pressed on item.") else ActionOutcome(false, "Could not long-press item.")
+    }
+
+    /**
+     * Locates an AI/chat prompt input box (`Ask Gemini`, `Enter a prompt`, `Message`, `Search`),
+     * inserts [promptText] via `ACTION_SET_TEXT`, and clicks the Send/Submit button.
+     */
+    fun typeAndSubmitAiPrompt(promptText: String): ActionOutcome {
+        val clean = promptText.trim()
+        if (clean.isEmpty()) return ActionOutcome(false, "Prompt text is empty.")
+
+        val root = service.rootInActiveWindow
+            ?: return ActionOutcome(false, "AI app window is not open yet.")
+        val indexed = collectTreeSnapshots(root)
+        try {
+            val snapshots = indexed.map { it.snapshot }
+            val promptHintKeywords = listOf("ask gemini", "enter a prompt", "prompt", "message", "ask anything", "search")
+            val preferredEditable = snapshots.firstOrNull { node ->
+                node.isVisibleToUser && (node.isEditable || node.className.endsWith("EditText", ignoreCase = true)) &&
+                    promptHintKeywords.any { kw ->
+                        "${node.hintText} ${node.contentDescription} ${node.text}".lowercase().contains(kw)
+                    }
+            } ?: UiNodeMatcher.findBestEditableNode(snapshots, preferSearchField = true)
+                ?: return ActionOutcome(false, "Could not find the prompt input box on screen.")
+
+            val targetNode = indexed.firstOrNull { it.snapshot.id == preferredEditable.id }?.node
+                ?: return ActionOutcome(false, "Prompt input box disappeared.")
+
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clean)
+            }
+            if (!targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                return ActionOutcome(false, "Could not type prompt into the AI app.")
+            }
+
+            // Try dedicated Send / Submit button first, then IME Enter
+            val sendSnap = UiNodeMatcher.findSendButtonNode(snapshots)
+                ?: UiNodeMatcher.findBestClickableMatch("submit", snapshots)?.node
+                ?: UiNodeMatcher.findBestClickableMatch("send", snapshots)?.node
+
+            var submitted = false
+            if (sendSnap != null) {
+                val sendNode = indexed.firstOrNull { it.snapshot.id == sendSnap.id }?.node
+                if (sendNode != null) {
+                    submitted = findNearestClickableAncestor(sendNode)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }
+                if (!submitted && sendSnap.centerX > 0f && sendSnap.centerY > 0f) {
+                    submitted = dispatchTapGesture(sendSnap.centerX, sendSnap.centerY)
+                }
+            }
+            if (!submitted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                submitted = targetNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+            return ActionOutcome(
+                success = true,
+                message = if (submitted) "Sent \"$clean\" to AI assistant." else "Typed \"$clean\" — tap Send if needed."
+            )
+        } finally {
+            recycleNodes(indexed)
+        }
     }
 
     fun typeText(textToType: String, submitSearch: Boolean = false): ActionOutcome {
@@ -102,7 +292,7 @@ class UiActionExecutor(
         )
     }
 
-    fun scrollDown(): ActionOutcome {
+    override fun scrollDown(): ActionOutcome {
         val metrics = service.resources.displayMetrics
         val cx = metrics.widthPixels * 0.5f
         val startY = metrics.heightPixels * 0.72f
@@ -111,7 +301,7 @@ class UiActionExecutor(
         return if (ok) ActionOutcome(true, "Scrolled down.") else ActionOutcome(false, "Could not scroll down.")
     }
 
-    fun scrollUp(): ActionOutcome {
+    override fun scrollUp(): ActionOutcome {
         val metrics = service.resources.displayMetrics
         val cx = metrics.widthPixels * 0.5f
         val startY = metrics.heightPixels * 0.30f
@@ -209,7 +399,11 @@ class UiActionExecutor(
                 isFocused = current.isFocused,
                 isVisibleToUser = current.isVisibleToUser,
                 centerX = bounds.exactCenterX(),
-                centerY = bounds.exactCenterY()
+                centerY = bounds.exactCenterY(),
+                boundsLeft = bounds.left,
+                boundsTop = bounds.top,
+                boundsRight = bounds.right,
+                boundsBottom = bounds.bottom
             )
             result += IndexedTreeNode(snap, current)
 
@@ -219,6 +413,13 @@ class UiActionExecutor(
             }
         }
         return result
+    }
+
+    @Suppress("DEPRECATION")
+    private fun recycleNodes(indexed: List<IndexedTreeNode>) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            indexed.forEach { runCatching { it.node.recycle() } }
+        }
     }
 
     private fun findNearestClickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -235,6 +436,13 @@ class UiActionExecutor(
     private fun dispatchTapGesture(x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return runCatching { service.dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    private fun dispatchLongPressGesture(x: Float, y: Float, durationMs: Long = 850L): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(600L, 1_500L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return runCatching { service.dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }

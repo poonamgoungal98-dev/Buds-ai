@@ -6,6 +6,11 @@ import com.example.budsai.data.database.CustomAliasEntity
 import com.example.budsai.data.database.FavoriteAppEntity
 import com.example.budsai.data.database.NotificationRecordEntity
 import com.example.budsai.data.database.PdfDocumentEntity
+import com.example.budsai.data.database.QuickNoteEntity
+import com.example.budsai.data.database.RecordedMacroEntity
+import com.example.budsai.data.database.SmartRoutineEntity
+import com.example.budsai.data.database.VoiceShortcutEntity
+import com.example.budsai.data.preferences.ActivationMode
 import com.example.budsai.data.preferences.AppThemeMode
 import com.example.budsai.data.preferences.BudsAiPreferences
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
@@ -30,6 +35,10 @@ class BudsAiRepository(
     val notifications: Flow<List<NotificationRecordEntity>> = database.notificationRecordDao().observeRecent()
     val favoriteApps: Flow<List<FavoriteAppEntity>> = database.favoriteAppDao().observeFavorites()
     val recentApps: Flow<List<FavoriteAppEntity>> = database.favoriteAppDao().observeRecent()
+    val voiceShortcuts: Flow<List<VoiceShortcutEntity>> = database.voiceShortcutDao().observeAll()
+    val recordedMacros: Flow<List<RecordedMacroEntity>> = database.recordedMacroDao().observeAll()
+    val smartRoutines: Flow<List<SmartRoutineEntity>> = database.smartRoutineDao().observeAll()
+    val quickNotes: Flow<List<QuickNoteEntity>> = database.quickNoteDao().observeAll()
 
     suspend fun currentSettings(): UserSettings = preferences.settingsFlow.first()
 
@@ -191,4 +200,46 @@ class BudsAiRepository(
     suspend fun setSoftVoicePreset(preset: SoftVoicePreset) = preferences.setSoftVoicePreset(preset)
     suspend fun setMicAudioSource(option: MicAudioSourceOption) = preferences.setMicAudioSource(option)
     suspend fun setQuickExecuteSafeControls(enabled: Boolean) = preferences.setQuickExecuteSafeControls(enabled)
+
+    // Custom Voice Shortcuts CRUD
+    suspend fun getShortcutsSnapshot(): List<VoiceShortcutEntity> = database.voiceShortcutDao().getAllSnapshot()
+    suspend fun saveShortcut(shortcut: VoiceShortcutEntity): Long = database.voiceShortcutDao().upsert(shortcut)
+    suspend fun saveShortcuts(shortcuts: List<VoiceShortcutEntity>) = database.voiceShortcutDao().upsertAll(shortcuts)
+    suspend fun incrementShortcutUsage(id: Long) = database.voiceShortcutDao().incrementUsage(id)
+    suspend fun deleteShortcut(id: Long) = database.voiceShortcutDao().deleteById(id)
+
+    // Recorded Macros CRUD
+    suspend fun getMacrosSnapshot(): List<RecordedMacroEntity> = database.recordedMacroDao().getAllSnapshot()
+    suspend fun saveMacro(macro: RecordedMacroEntity): Long = database.recordedMacroDao().upsert(macro)
+    suspend fun deleteMacro(id: Long) = database.recordedMacroDao().deleteById(id)
+
+    // Smart Routines CRUD
+    suspend fun getRoutinesSnapshot(): List<SmartRoutineEntity> = database.smartRoutineDao().getAllSnapshot()
+    suspend fun saveRoutine(routine: SmartRoutineEntity) = database.smartRoutineDao().upsert(routine)
+    suspend fun saveRoutines(routines: List<SmartRoutineEntity>) = database.smartRoutineDao().upsertAll(routines)
+    suspend fun setRoutineEnabled(id: String, enabled: Boolean) = database.smartRoutineDao().setEnabled(id, enabled)
+    suspend fun markRoutineTriggered(id: String) = database.smartRoutineDao().markTriggered(id, System.currentTimeMillis())
+    suspend fun deleteCustomRoutine(id: String) = database.smartRoutineDao().deleteCustomById(id)
+
+    // Quick Notes CRUD
+    suspend fun getQuickNotesSnapshot(): List<QuickNoteEntity> = database.quickNoteDao().getAllSnapshot()
+    suspend fun addQuickNote(title: String, body: String): Long =
+        database.quickNoteDao().insert(QuickNoteEntity(title = title.trim().ifBlank { "Voice Note" }, body = body.trim()))
+    suspend fun deleteQuickNote(id: Long) = database.quickNoteDao().deleteById(id)
+
+    // Omni-Agent Headless Daemon Preferences
+    suspend fun setActivationMode(mode: ActivationMode) = preferences.setActivationMode(mode)
+    suspend fun setHeadlessDaemonArmed(armed: Boolean) = preferences.setHeadlessDaemonArmed(armed)
+    suspend fun setExcludeFromRecents(exclude: Boolean) = preferences.setExcludeFromRecents(exclude)
+    suspend fun setVolumeKeyTriggerEnabled(enabled: Boolean) = preferences.setVolumeKeyTriggerEnabled(enabled)
+    suspend fun setShakeTriggerEnabled(enabled: Boolean) = preferences.setShakeTriggerEnabled(enabled)
+    suspend fun setProximityWaveTriggerEnabled(enabled: Boolean) = preferences.setProximityWaveTriggerEnabled(enabled)
+    suspend fun setPocketGuardEnabled(enabled: Boolean) = preferences.setPocketGuardEnabled(enabled)
+    suspend fun setLowBatteryGuardEnabled(enabled: Boolean) = preferences.setLowBatteryGuardEnabled(enabled)
+    suspend fun setFollowUpWindowSeconds(seconds: Int) = preferences.setFollowUpWindowSeconds(seconds)
+    suspend fun setFloatingHudEnabled(enabled: Boolean) = preferences.setFloatingHudEnabled(enabled)
+    suspend fun setHybridAiBrainEnabled(enabled: Boolean) = preferences.setHybridAiBrainEnabled(enabled)
+    suspend fun setHybridAiUserApiKey(apiKey: String) = preferences.setHybridAiUserApiKey(apiKey)
+    suspend fun setSmartVerifyEnabled(enabled: Boolean) = preferences.setSmartVerifyEnabled(enabled)
+    suspend fun setSkipVerifyForInstantMedia(enabled: Boolean) = preferences.setSkipVerifyForInstantMedia(enabled)
 }

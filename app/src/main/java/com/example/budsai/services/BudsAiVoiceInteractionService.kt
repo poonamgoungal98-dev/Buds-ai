@@ -702,13 +702,20 @@ class BudsAiVoiceInteractionSession(context: Context) : VoiceInteractionSession(
             }
 
             AssistantSessionRoute.HANDOFF_TO_FULL_APP -> {
-                val handoffMsg = "Opening BUDS AI for \"$rawText\"..."
-                updateStatus("Continuing in BUDS AI")
+                val handoffMsg = "Executing \"$rawText\" headlessly..."
+                updateStatus("Running headlessly")
                 replyTextView?.text = handoffMsg
                 BudsAiVoiceInteractionService.updateSessionState {
                     it.copy(lastTranscript = rawText, lastReply = handoffMsg)
                 }
-                openFullBudsAi(pendingCommand = rawText)
+                app.headlessRuntime.processSpokenCandidates(
+                    candidates = candidates,
+                    confidenceScores = confidenceScores,
+                    isPartial = false,
+                    isHandsFreeMode = false,
+                    source = "System Voice Assistant"
+                )
+                mainHandler.postDelayed({ runCatching { hide() } }, 750L)
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.example.budsai.services
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,15 +12,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.session.MediaSession
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.budsai.BudsAiApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,6 +65,8 @@ class BudsAiVoiceService : Service() {
     private var handoffJob: Job? = null
     private var commandWatchdogJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var earbudMediaSession: MediaSession? = null
+    private var lastHeadsetClickMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder = binder
 
@@ -67,6 +74,7 @@ class BudsAiVoiceService : Service() {
         super.onCreate()
         activeInstance = this
         ensureChannel()
+        initEarbudMediaSession()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -100,13 +108,21 @@ class BudsAiVoiceService : Service() {
                 onResumeRequested?.invoke()
             }
 
-            ACTION_LISTEN_NOW -> {
-                onListenNowRequested?.invoke()
-                val launch = Intent(this, MainActivity::class.java).apply {
-                    this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(BudsAiWidgetProvider.EXTRA_AUTO_LISTEN, true)
+            ACTION_LISTEN_NOW, ACTION_ON_DEMAND_TRIGGER -> {
+                // 100% Headless trigger: NEVER launch MainActivity!
+                val source = intent.getStringExtra(EXTRA_TRIGGER_SOURCE) ?: "Notification / Background Trigger"
+                val app = applicationContext as? BudsAiApplication
+                if (onListenNowRequested != null) {
+                    onListenNowRequested?.invoke()
+                } else {
+                    app?.headlessRuntime?.triggerHeadlessOnDemandCapture(source)
                 }
-                runCatching { startActivity(launch) }
+            }
+
+            ACTION_INSTANT_STOP -> {
+                (applicationContext as? BudsAiApplication)?.headlessRuntime?.instantStopAll("Stopped immediately.")
+                applyTransition(MicrophoneTransitionEvent.StopAll)
+                onStopRequested?.invoke()
             }
 
             ACTION_START_WAKE_WORD -> {
@@ -177,7 +193,58 @@ class BudsAiVoiceService : Service() {
             }
         }
 
-        return START_NOT_STICKY
+        return if (_state.value.isForegroundPromoted) START_STICKY else START_NOT_STICKY
+    }
+
+    /**
+     * Survives swiping BUDS AI away from Recent Apps: persists armed state and schedules a
+     * lightweight AlarmManager re-arm broadcast without EVER launching MainActivity.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val app = applicationContext as? BudsAiApplication
+        serviceScope.launch {
+            runCatching {
+                app?.repository?.setHeadlessDaemonArmed(true)
+            }
+        }
+        scheduleTaskRemovedRearm(applicationContext)
+    }
+
+    private fun initEarbudMediaSession() {
+        runCatching {
+            val session = MediaSession(this, "BudsAiEarbudTriggerSession")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    val keyEvent: KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (keyEvent?.action == KeyEvent.ACTION_DOWN) {
+                        val code = keyEvent.keyCode
+                        if (code == KeyEvent.KEYCODE_VOICE_ASSIST || code == KeyEvent.KEYCODE_ASSIST) {
+                            (applicationContext as? BudsAiApplication)?.headlessRuntime
+                                ?.triggerHeadlessOnDemandCapture("Bluetooth Earbuds Voice Button")
+                            return true
+                        }
+                        if (code == KeyEvent.KEYCODE_HEADSETHOOK) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastHeadsetClickMs <= 450L) {
+                                lastHeadsetClickMs = 0L
+                                (applicationContext as? BudsAiApplication)?.headlessRuntime
+                                    ?.triggerHeadlessOnDemandCapture("Earbuds Double-Click")
+                                return true
+                            }
+                            lastHeadsetClickMs = now
+                        }
+                    }
+                    return super.onMediaButtonEvent(mediaButtonIntent)
+                }
+            })
+            earbudMediaSession = session
+        }
     }
 
     /**
@@ -231,6 +298,11 @@ class BudsAiVoiceService : Service() {
     override fun onDestroy() {
         cancelPendingJobs()
         releaseWakeLock()
+        runCatching {
+            earbudMediaSession?.isActive = false
+            earbudMediaSession?.release()
+        }
+        earbudMediaSession = null
         serviceScope.cancel()
         if (_state.value.isForegroundPromoted) {
             _state.value = _state.value.copy(
@@ -280,7 +352,7 @@ class BudsAiVoiceService : Service() {
                 wakeLock = this
             }
             if (!existing.isHeld) {
-                existing.acquire(WAKE_LOCK_MAX_HOLD_MS)
+                existing.acquire(WAKE_LOCK_CAPTURE_MAX_MS)
             }
         }
     }
@@ -495,6 +567,8 @@ class BudsAiVoiceService : Service() {
         const val ACTION_MARK_PROCESSING = "com.example.budsai.action.MARK_PROCESSING"
         const val ACTION_RETURN_TO_WAKE_WORD = "com.example.budsai.action.RETURN_TO_WAKE_WORD"
         const val ACTION_LISTEN_NOW = "com.example.budsai.action.LISTEN_NOW"
+        const val ACTION_ON_DEMAND_TRIGGER = "com.example.budsai.action.ON_DEMAND_TRIGGER"
+        const val ACTION_INSTANT_STOP = "com.example.budsai.action.INSTANT_STOP"
         const val ACTION_PAUSE = "com.example.budsai.action.PAUSE_LISTENING"
         const val ACTION_RESUME = "com.example.budsai.action.RESUME_LISTENING"
         const val ACTION_STOP = "com.example.budsai.action.STOP_LISTENING"
@@ -506,11 +580,31 @@ class BudsAiVoiceService : Service() {
         const val EXTRA_RETURN_TO_WAKE_WORD = "extra_return_to_wake_word"
         const val EXTRA_HAS_TRAILING_COMMAND = "extra_has_trailing_command"
         const val EXTRA_CONFIRMATION_SUMMARY = "extra_confirmation_summary"
+        const val EXTRA_TRIGGER_SOURCE = "extra_trigger_source"
 
         private const val AUDIO_HAL_HANDOFF_DELAY_MS = 160L
         private const val COMMAND_CAPTURE_WATCHDOG_MS = 22_000L
         private const val WAKE_LOCK_TAG = "BudsAi:HeyGammaScreenOffWakeLock"
-        private const val WAKE_LOCK_MAX_HOLD_MS = 30L * 60L * 1000L // Bounded 30-min safety ceiling
+        const val WAKE_LOCK_CAPTURE_MAX_MS = 12_000L // Strictly bounded 12s screen-off command window
+
+        fun scheduleTaskRemovedRearm(context: Context): Boolean = runCatching {
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+            val rearmIntent = Intent(context, BootCompletedReceiver::class.java).apply {
+                action = BootCompletedReceiver.ACTION_REARM_HEADLESS_DAEMON
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                4097,
+                rearmIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            alarmManager.set(
+                AlarmManager.ELAPSED_REALTIME,
+                SystemClock.elapsedRealtime() + 2_500L,
+                pi
+            )
+            true
+        }.getOrDefault(false)
 
         /**
          * Pure policy deciding whether a bounded PARTIAL_WAKE_LOCK should be held for screen-off /

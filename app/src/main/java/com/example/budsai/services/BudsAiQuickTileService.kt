@@ -1,26 +1,25 @@
 package com.example.budsai.services
 
-import android.annotation.SuppressLint
-import android.app.PendingIntent
-import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import com.example.MainActivity
+import com.example.budsai.BudsAiApplication
 
 /**
- * Android Quick Settings Tile fallback for instant one-tap voice command activation
- * when background wake-word listening is disabled or unavailable on the device.
+ * Headless Quick Settings Tile trigger for instant one-tap voice command capture.
+ * Runs 100% in the background via [BudsAiApplication.headlessRuntime] WITHOUT opening `MainActivity`.
  */
 class BudsAiQuickTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        val app = applicationContext as? BudsAiApplication
+        val micActive = app?.headlessRuntime?.state?.value?.isMicHardwareOpen == true
         qsTile?.apply {
-            state = Tile.STATE_ACTIVE
+            state = if (micActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             label = "BUDS AI"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                subtitle = "Tap to speak"
+                subtitle = if (micActive) "Listening..." else "Mic OFF 0% • Tap"
             }
             updateTile()
         }
@@ -28,26 +27,22 @@ class BudsAiQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(BudsAiWidgetProvider.EXTRA_AUTO_LISTEN, true)
+        val app = applicationContext as? BudsAiApplication
+        val runtime = app?.headlessRuntime
+        if (runtime != null) {
+            if (runtime.state.value.isMicHardwareOpen) {
+                runtime.instantStopAll("Stopped via Quick Settings Tile.")
+            } else {
+                runtime.triggerHeadlessOnDemandCapture(source = "Quick Settings Tile")
+            }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                501,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            startActivityAndCollapse(pendingIntent)
-        } else {
-            launchLegacyPreApi34(intent)
+        qsTile?.apply {
+            val active = runtime?.state?.value?.isMicHardwareOpen == true
+            state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                subtitle = if (active) "Listening..." else "Mic OFF 0% • Tap"
+            }
+            updateTile()
         }
-    }
-
-    @Suppress("DEPRECATION")
-    @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun launchLegacyPreApi34(intent: Intent) {
-        startActivityAndCollapse(intent)
     }
 }

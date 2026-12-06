@@ -2,8 +2,10 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Intent
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -71,6 +73,7 @@ import com.example.budsai.services.BudsAiWidgetProvider
 import com.example.budsai.ui.components.MicrophonePermissionRationaleDialog
 import com.example.budsai.ui.screens.AiStudioScreen
 import com.example.budsai.ui.screens.AiStudioTab
+import com.example.budsai.ui.screens.AutomationHubScreen
 import com.example.budsai.ui.screens.BluetoothScreen
 import com.example.budsai.ui.screens.DashboardScreen
 import com.example.budsai.ui.screens.FeatureControlScreen
@@ -78,6 +81,7 @@ import com.example.budsai.ui.screens.HubTab
 import com.example.budsai.ui.screens.PdfReaderScreen
 import com.example.budsai.ui.screens.SettingsAndPermissionsScreen
 import com.example.budsai.ui.screens.SettingsTab
+import com.example.budsai.ui.screens.ShortcutsScreen
 import com.example.budsai.ui.screens.ToolsHubScreen
 import com.example.budsai.ui.screens.WakeWordControlScreen
 import com.example.budsai.viewmodel.BudsAiAiStudioViewModel
@@ -208,10 +212,19 @@ private fun BudsAiRootScaffold(
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val favoriteApps by viewModel.favoriteApps.collectAsStateWithLifecycle()
     val liveNotifications by viewModel.liveNotifications.collectAsStateWithLifecycle()
+    val notificationTtsQueue by viewModel.notificationTtsQueue.collectAsStateWithLifecycle()
+    val notificationTtsState by viewModel.notificationTtsState.collectAsStateWithLifecycle()
     val storedNotifications by viewModel.storedNotifications.collectAsStateWithLifecycle()
     val listenerConnected by viewModel.notificationListenerConnected.collectAsStateWithLifecycle()
     val customAliases by viewModel.customAliases.collectAsStateWithLifecycle()
     val navEvent by viewModel.navigationEvent.collectAsStateWithLifecycle()
+    val headlessState by viewModel.headlessState.collectAsStateWithLifecycle()
+    val workingMemoryState by viewModel.workingMemoryState.collectAsStateWithLifecycle()
+    val macroRecorderState by viewModel.macroRecorderState.collectAsStateWithLifecycle()
+    val voiceShortcuts by viewModel.voiceShortcuts.collectAsStateWithLifecycle()
+    val recordedMacros by viewModel.recordedMacros.collectAsStateWithLifecycle()
+    val smartRoutines by viewModel.smartRoutines.collectAsStateWithLifecycle()
+    val quickNotes by viewModel.quickNotes.collectAsStateWithLifecycle()
 
     val aiSearchState by aiStudioViewModel.searchUiState.collectAsStateWithLifecycle()
     val aiSearchAttachment by aiStudioViewModel.searchAttachment.collectAsStateWithLifecycle()
@@ -228,6 +241,15 @@ private fun BudsAiRootScaffold(
     var showMicRationaleDialog by rememberSaveable { mutableStateOf(false) }
     var micPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
     var hasAskedMicPermission by rememberSaveable { mutableStateOf(false) }
+    var pickedShortcutFileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedShortcutFileUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(settings.excludeFromRecents) {
+        runCatching {
+            val am = context.getSystemService(ActivityManager::class.java)
+            am?.appTasks?.firstOrNull()?.setExcludeFromRecents(settings.excludeFromRecents)
+        }
+    }
 
     // Refresh permissions & Bluetooth whenever user returns from Android Settings
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -350,6 +372,26 @@ private fun BudsAiRootScaffold(
     ) { uri ->
         if (uri != null) {
             aiStudioViewModel.loadAndAnalyzeDocument(uri, settings.voiceLanguage)
+        }
+    }
+
+    val shortcutFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val displayName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment ?: "Local File"
+            pickedShortcutFileName = displayName
+            pickedShortcutFileUri = uri.toString()
         }
     }
 
@@ -569,7 +611,65 @@ private fun BudsAiRootScaffold(
                                 onCancelPendingAction = { viewModel.cancelPendingConfirmation(timedOut = false) },
                                 onGrantStudyFolder = { studyFolderPicker.launch(null) },
                                 onReindexLocalFiles = { viewModel.reindexLocalFiles(silent = false) },
-                                onDismissMissingFileBanner = { viewModel.dismissMissingFileBanner() }
+                                onDismissMissingFileBanner = { viewModel.dismissMissingFileBanner() },
+                                headlessState = headlessState,
+                                shortcutsCount = voiceShortcuts.size,
+                                routinesCount = smartRoutines.size,
+                                onSelectActivationMode = { viewModel.setActivationMode(it) },
+                                onInstantStopOmniAgent = { viewModel.instantStopOmniAgent() },
+                                onTriggerHeadlessCapture = { viewModel.triggerHeadlessOnDemandNow() }
+                            )
+                        }
+
+                        composable("shortcuts") {
+                            ShortcutsScreen(
+                                shortcuts = voiceShortcuts,
+                                installedApps = installedApps,
+                                recordedMacros = recordedMacros,
+                                smartRoutines = smartRoutines,
+                                isTeachingShortcut = headlessState.isTeachingShortcut,
+                                pickedShortcutFileName = pickedShortcutFileName,
+                                pickedShortcutFileUri = pickedShortcutFileUri,
+                                onClearPickedFile = {
+                                    pickedShortcutFileName = null
+                                    pickedShortcutFileUri = null
+                                },
+                                onPickLocalFileForShortcut = { shortcutFilePicker.launch(arrayOf("*/*")) },
+                                onStartSpeakToTeach = { cb -> viewModel.startTeachShortcutListening(cb) },
+                                onSaveShortcut = { viewModel.saveVoiceShortcut(it) },
+                                onDeleteShortcut = { viewModel.deleteVoiceShortcut(it) },
+                                onExportJson = { viewModel.exportShortcutsJson() },
+                                onImportJson = { json, cb -> viewModel.importShortcutsJson(json, cb) },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable("automation_hub") {
+                            AutomationHubScreen(
+                                settings = settings,
+                                macroRecorderState = macroRecorderState,
+                                recordedMacros = recordedMacros,
+                                smartRoutines = smartRoutines,
+                                quickNotes = quickNotes,
+                                workingMemory = workingMemoryState,
+                                isAccessibilityConnected = accessibilityAgentState.isConnected,
+                                onStartMacroRecording = { viewModel.startMacroRecording(it) },
+                                onStopAndSaveMacro = { viewModel.stopAndSaveMacro(it) },
+                                onCancelMacroRecording = { viewModel.cancelMacroRecording() },
+                                onReplayMacro = { viewModel.replayMacro(it) },
+                                onDeleteMacro = { viewModel.deleteMacro(it) },
+                                onRunRoutine = { viewModel.runSmartRoutine(it) },
+                                onToggleRoutine = { id, en -> viewModel.toggleSmartRoutine(id, en) },
+                                onSaveCustomRoutine = { viewModel.saveSmartRoutine(it) },
+                                onDeleteCustomRoutine = { viewModel.deleteCustomRoutine(it) },
+                                onAddQuickNote = { t, b -> viewModel.addQuickNote(t, b) },
+                                onDeleteQuickNote = { viewModel.deleteQuickNote(it) },
+                                onCopyOtp = { viewModel.copyWorkingMemoryOtp() },
+                                onFollowUpSecondsChange = { viewModel.setFollowUpWindowSeconds(it) },
+                                onToggleHybridAiBrain = { viewModel.setHybridAiBrainEnabled(it) },
+                                onSaveHybridApiKey = { viewModel.setHybridAiUserApiKey(it) },
+                                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
@@ -835,7 +935,13 @@ private fun BudsAiRootScaffold(
                                 onOpenKeyboardSettings = {
                                     runCatching { context.startActivity(viewModel.permissionManager.createInputMethodSettingsIntent()) }
                                 },
-                                onShowKeyboardPicker = { viewModel.permissionManager.showKeyboardPicker() }
+                                onShowKeyboardPicker = { viewModel.permissionManager.showKeyboardPicker() },
+                                ttsQueue = notificationTtsQueue,
+                                onSpeakTtsQueue = { viewModel.speakPreparedNotificationQueue() },
+                                onClearTtsQueue = { viewModel.clearNotificationTtsQueue() },
+                                notificationTtsState = notificationTtsState,
+                                onSkipNotificationSpeech = { viewModel.skipCurrentNotificationSpeech() },
+                                onStopNotificationSpeech = { viewModel.stopNotificationSpeech() }
                             )
                         }
 
@@ -920,7 +1026,18 @@ private fun BudsAiRootScaffold(
                                 onPreferredVideoPlayerChange = { viewModel.setPreferredVideoPlayer(it) },
                                 onOpenPdfInBuiltInReaderChange = { viewModel.setOpenPdfInBuiltInReader(it) },
                                 onGrantStudyFolder = { studyFolderPicker.launch(null) },
-                                onReindexLocalFiles = { viewModel.reindexLocalFiles(silent = false) }
+                                onReindexLocalFiles = { viewModel.reindexLocalFiles(silent = false) },
+                                onToggleHeadlessDaemonArmed = { viewModel.setHeadlessDaemonArmed(it) },
+                                onToggleExcludeFromRecents = { viewModel.setExcludeFromRecents(it) },
+                                onToggleVolumeKeyTrigger = { viewModel.setVolumeKeyTriggerEnabled(it) },
+                                onToggleShakeTrigger = { viewModel.setShakeTriggerEnabled(it) },
+                                onToggleProximityWaveTrigger = { viewModel.setProximityWaveTriggerEnabled(it) },
+                                onTogglePocketGuard = { viewModel.setPocketGuardEnabled(it) },
+                                onToggleLowBatteryGuard = { viewModel.setLowBatteryGuardEnabled(it) },
+                                onToggleFloatingHud = { viewModel.setFloatingHudEnabled(it) },
+                                onToggleSmartVerify = { viewModel.setSmartVerifyEnabled(it) },
+                                onToggleSkipVerifyForInstantMedia = { viewModel.setSkipVerifyForInstantMedia(it) },
+                                onOpenOemAutoStartSettings = { viewModel.openOemAutoStartSettings() }
                             )
                         }
                     }

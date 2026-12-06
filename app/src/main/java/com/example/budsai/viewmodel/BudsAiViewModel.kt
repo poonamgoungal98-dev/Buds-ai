@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.budsai.BudsAiApplication
+import com.example.budsai.core.agent.HeadlessDaemonState
 import com.example.budsai.core.audio.MicAudioSourceOption
 import com.example.budsai.core.audio.SoftVoicePreset
 import com.example.budsai.core.audio.TtsState
@@ -15,14 +16,17 @@ import com.example.budsai.core.bluetooth.EarbudsBluetoothState
 import com.example.budsai.core.command.CommandCategory
 import com.example.budsai.core.command.CompoundCommandPlanner
 import com.example.budsai.core.command.ConfirmationDecision
+import com.example.budsai.core.command.CustomVoiceShortcutEngine
 import com.example.budsai.core.command.ParsedCommand
 import com.example.budsai.core.command.PendingConfirmationTarget
 import com.example.budsai.core.command.PendingDialogState
 import com.example.budsai.core.command.PreActionConfirmationEngine
 import com.example.budsai.core.command.PreActionConfirmationUiState
+import com.example.budsai.core.command.WorkingMemorySnapshot
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.security.CrashGuard
 import com.example.budsai.core.system.DevicePowerState
+import com.example.budsai.core.system.OemAutoStartHelper
 import com.example.budsai.core.system.ShizukuAutoUnlockReport
 import com.example.budsai.core.system.ShizukuPowerState
 import com.example.budsai.core.system.ShizukuState
@@ -38,6 +42,11 @@ import com.example.budsai.data.database.CustomAliasEntity
 import com.example.budsai.data.database.FavoriteAppEntity
 import com.example.budsai.data.database.NotificationRecordEntity
 import com.example.budsai.data.database.PdfDocumentEntity
+import com.example.budsai.data.database.QuickNoteEntity
+import com.example.budsai.data.database.RecordedMacroEntity
+import com.example.budsai.data.database.SmartRoutineEntity
+import com.example.budsai.data.database.VoiceShortcutEntity
+import com.example.budsai.data.preferences.ActivationMode
 import com.example.budsai.data.preferences.AppThemeMode
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
 import com.example.budsai.data.preferences.PreferredVideoPlayer
@@ -45,11 +54,15 @@ import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.features.applications.InstalledAppIndexer
 import com.example.budsai.features.applications.InstalledAppInfo
+import com.example.budsai.features.automation.MacroRecorderState
 import com.example.budsai.features.files.IndexedLocalFile
 import com.example.budsai.features.media.ActiveMediaInfo
 import com.example.budsai.features.media.YouTubeVideoCandidate
 import com.example.budsai.features.notifications.LiveNotificationItem
 import com.example.budsai.features.notifications.NotificationBridge
+import com.example.budsai.features.notifications.NotificationTtsPreparer
+import com.example.budsai.features.notifications.NotificationTtsState
+import com.example.budsai.features.notifications.PreparedNotificationSpeech
 import com.example.budsai.features.pdf.PdfPageContent
 import com.example.budsai.services.AccessibilityAgentState
 import com.example.budsai.services.AssistantIntegrationState
@@ -164,6 +177,8 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     val liveNotifications: StateFlow<List<LiveNotificationItem>> = NotificationBridge.liveNotifications
+    val notificationTtsQueue: StateFlow<List<PreparedNotificationSpeech>> = NotificationBridge.ttsQueue
+    val notificationTtsState: StateFlow<NotificationTtsState> = app.notificationTtsEngine.state
     val notificationListenerConnected: StateFlow<Boolean> = NotificationBridge.listenerConnected
 
     val bluetoothState: StateFlow<BluetoothAudioState> = app.bluetoothAudioManager.state
@@ -175,6 +190,34 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     val shizukuPowerState: StateFlow<ShizukuPowerState> = app.shizukuCommandRunner.state
     val assistantIntegrationState: StateFlow<AssistantIntegrationState> =
         BudsAiVoiceInteractionService.assistantState
+    val headlessState: StateFlow<HeadlessDaemonState> = app.headlessRuntime.state
+    val workingMemoryState: StateFlow<WorkingMemorySnapshot> = app.workingContextMemory.snapshot
+    val macroRecorderState: StateFlow<MacroRecorderState> = app.macroAndRoutineEngine.recorderState
+
+    val voiceShortcuts: StateFlow<List<VoiceShortcutEntity>> = repository.voiceShortcuts.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val recordedMacros: StateFlow<List<RecordedMacroEntity>> = repository.recordedMacros.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val smartRoutines: StateFlow<List<SmartRoutineEntity>> = repository.smartRoutines.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val quickNotes: StateFlow<List<QuickNoteEntity>> = repository.quickNotes.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
     val accessibilityAgentState: StateFlow<AccessibilityAgentState> =
         BudsAccessibilityAgentService.agentState
     val indexedAppsCount: StateFlow<Int> = app.installedAppIndexer.cachedApps
@@ -1046,8 +1089,20 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                     }.take(3)
 
                     if (matchedLive.isNotEmpty()) {
-                        reply = matchedLive.joinToString(" ") {
-                            "${it.appName} from ${it.sender}: ${it.messageText}."
+                        matchedLive.forEach { NotificationBridge.markSpoken(it.key) }
+                        reply = matchedLive.joinToString(" ") { item ->
+                            item.preparedTtsText.ifBlank {
+                                NotificationTtsPreparer.prepareForTts(
+                                    notificationKey = item.key,
+                                    packageName = item.packageName,
+                                    appName = item.appName,
+                                    sender = item.sender,
+                                    rawMessage = item.messageText,
+                                    preferredLanguage = cfg.voiceLanguage,
+                                    timestamp = item.timestamp,
+                                    canDirectReply = item.canDirectReply
+                                ).preparedSpeechText
+                            }
                         }
                     } else {
                         val stored = repository.getRecentNotificationsSnapshot()
@@ -1055,8 +1110,17 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                             it.sender.lowercase().contains(filter) || it.appName.lowercase().contains(filter)
                         }.take(3)
                         if (matchedStored.isNotEmpty()) {
-                            reply = matchedStored.joinToString(" ") {
-                                "${it.appName} from ${it.sender}: ${it.messageText}."
+                            reply = matchedStored.joinToString(" ") { rec ->
+                                NotificationTtsPreparer.prepareForTts(
+                                    notificationKey = rec.notificationKey,
+                                    packageName = rec.packageName,
+                                    appName = rec.appName,
+                                    sender = rec.sender,
+                                    rawMessage = rec.messageText,
+                                    preferredLanguage = cfg.voiceLanguage,
+                                    timestamp = rec.receivedAt,
+                                    canDirectReply = rec.canDirectReply
+                                ).preparedSpeechText
                             }
                         } else {
                             succeeded = false
@@ -1996,11 +2060,69 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     // --- Notification & Quick Reply UI Actions ---
 
     fun readNotificationAloud(sender: String, appName: String, text: String) {
-        if (settings.value.features.privacyMode) {
+        val cfg = settings.value
+        if (cfg.features.privacyMode) {
             publishReply("Disable Privacy Mode to read notifications aloud.", speak = false)
             return
         }
-        app.audioTtsEngine.speak("$appName message from $sender: $text", settings.value.voiceLanguage)
+        val prepared = NotificationTtsPreparer.prepareForTts(
+            notificationKey = "$appName|$sender",
+            packageName = "",
+            appName = appName,
+            sender = sender,
+            rawMessage = text,
+            preferredLanguage = cfg.voiceLanguage,
+            timestamp = System.currentTimeMillis()
+        )
+        app.notificationTtsEngine.configure(
+            speechRate = cfg.speechSpeed,
+            volume = cfg.assistantVolume,
+            preferredVoiceName = cfg.ttsVoiceName
+        )
+        app.notificationTtsEngine.speak(
+            prepared = prepared,
+            interruptCurrent = true
+        )
+    }
+
+    fun speakPreparedNotificationQueue() {
+        val cfg = settings.value
+        if (cfg.features.privacyMode) {
+            publishReply("Disable Privacy Mode to read notifications aloud.", speak = false)
+            return
+        }
+        val pending = NotificationBridge.getPendingTtsItems()
+        val toSpeak = if (pending.isNotEmpty()) pending else NotificationBridge.ttsQueue.value.takeLast(5)
+        if (toSpeak.isEmpty()) {
+            publishReply("No prepared notifications in the TTS queue yet.", speak = false)
+            return
+        }
+        app.notificationTtsEngine.configure(
+            speechRate = cfg.speechSpeed,
+            volume = cfg.assistantVolume,
+            preferredVoiceName = cfg.ttsVoiceName
+        )
+        app.notificationTtsEngine.speakBatch(
+            items = toSpeak,
+            interruptCurrent = true
+        )
+        publishReply(
+            "Speaking ${toSpeak.size} prepared notification${if (toSpeak.size == 1) "" else "s"} via Android TTS.",
+            speak = false
+        )
+    }
+
+    fun skipCurrentNotificationSpeech() {
+        app.notificationTtsEngine.skipCurrent()
+    }
+
+    fun stopNotificationSpeech() {
+        app.notificationTtsEngine.stop()
+    }
+
+    fun clearNotificationTtsQueue() {
+        app.notificationTtsEngine.stop()
+        NotificationBridge.clearTtsQueue()
     }
 
     fun sendQuickReplyToNotification(item: LiveNotificationItem, replyBody: String) {
@@ -2010,6 +2132,8 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearNotificationHistory() {
+        app.notificationTtsEngine.stop()
+        NotificationBridge.clearTtsQueue()
         viewModelScope.launch { repository.clearNotifications() }
     }
 
@@ -2346,27 +2470,190 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         app.audioTtsEngine.speak(sample, settings.value.voiceLanguage)
     }
 
+    // =========================================================================
+    // OMNI-AGENT HEADLESS DAEMON, CUSTOM SHORTCUTS, MACROS & ROUTINES ACTIONS
+    // =========================================================================
+
+    fun setActivationMode(mode: ActivationMode) {
+        viewModelScope.launch {
+            repository.setActivationMode(mode)
+            if (mode == ActivationMode.WAKE_WORD_OPTIONAL && !settings.value.wakeWord.enabled) {
+                repository.setWakeWordEnabled(true)
+            } else if (mode == ActivationMode.ON_DEMAND_ZERO_MIC) {
+                wakeWordEngine.stopMonitoring()
+            }
+        }
+    }
+
+    fun setHeadlessDaemonArmed(armed: Boolean) = viewModelScope.launch {
+        repository.setHeadlessDaemonArmed(armed)
+    }
+
+    fun setExcludeFromRecents(exclude: Boolean) = viewModelScope.launch {
+        repository.setExcludeFromRecents(exclude)
+    }
+
+    fun setVolumeKeyTriggerEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setVolumeKeyTriggerEnabled(enabled)
+    }
+
+    fun setShakeTriggerEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setShakeTriggerEnabled(enabled)
+    }
+
+    fun setProximityWaveTriggerEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setProximityWaveTriggerEnabled(enabled)
+    }
+
+    fun setPocketGuardEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setPocketGuardEnabled(enabled)
+    }
+
+    fun setLowBatteryGuardEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setLowBatteryGuardEnabled(enabled)
+    }
+
+    fun setFollowUpWindowSeconds(seconds: Int) = viewModelScope.launch {
+        repository.setFollowUpWindowSeconds(seconds)
+    }
+
+    fun setFloatingHudEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setFloatingHudEnabled(enabled)
+    }
+
+    fun setHybridAiBrainEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setHybridAiBrainEnabled(enabled)
+    }
+
+    fun setHybridAiUserApiKey(key: String) = viewModelScope.launch {
+        repository.setHybridAiUserApiKey(key)
+    }
+
+    fun setSmartVerifyEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setSmartVerifyEnabled(enabled)
+    }
+
+    fun setSkipVerifyForInstantMedia(enabled: Boolean) = viewModelScope.launch {
+        repository.setSkipVerifyForInstantMedia(enabled)
+    }
+
+    fun triggerHeadlessOnDemandNow() {
+        app.headlessRuntime.triggerHeadlessOnDemandCapture(source = "Dashboard On-Demand")
+    }
+
+    fun instantStopOmniAgent() {
+        app.headlessRuntime.instantStopAll("Stopped via instant barge-in.")
+        stopAllListening()
+    }
+
+    fun startTeachShortcutListening(onCaptured: (List<String>) -> Unit) {
+        app.headlessRuntime.startTeachShortcutListening(onCaptured)
+    }
+
+    fun saveVoiceShortcut(shortcut: VoiceShortcutEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val normalized = CustomVoiceShortcutEngine.normalizeTrigger(shortcut.triggerPhrase)
+            if (normalized.isNotEmpty()) {
+                repository.saveShortcut(shortcut.copy(normalizedTrigger = normalized))
+            }
+        }
+    }
+
+    fun deleteVoiceShortcut(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteShortcut(id)
+        }
+    }
+
+    fun exportShortcutsJson(): String =
+        CustomVoiceShortcutEngine.exportShortcutsToJson(voiceShortcuts.value)
+
+    fun importShortcutsJson(json: String, onComplete: (Int) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsed = CustomVoiceShortcutEngine.importShortcutsFromJson(json)
+            if (parsed.isNotEmpty()) {
+                repository.saveShortcuts(parsed)
+            }
+            launch(Dispatchers.Main) { onComplete(parsed.size) }
+        }
+    }
+
+    fun startMacroRecording(draftName: String) {
+        app.macroAndRoutineEngine.startRecording(draftName)
+    }
+
+    fun stopAndSaveMacro(finalName: String) {
+        val macro = app.macroAndRoutineEngine.stopAndBuildMacro(finalName) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveMacro(macro)
+        }
+    }
+
+    fun cancelMacroRecording() {
+        app.macroAndRoutineEngine.cancelRecording()
+    }
+
+    fun replayMacro(macro: RecordedMacroEntity) {
+        app.headlessRuntime.replayMacroNow(macro)
+    }
+
+    fun deleteMacro(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteMacro(id)
+        }
+    }
+
+    fun runSmartRoutine(routineId: String) {
+        app.headlessRuntime.runRoutineById(routineId)
+    }
+
+    fun toggleSmartRoutine(routineId: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setRoutineEnabled(routineId, enabled)
+        }
+    }
+
+    fun saveSmartRoutine(routine: SmartRoutineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveRoutine(routine)
+        }
+    }
+
+    fun deleteCustomRoutine(routineId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteCustomRoutine(routineId)
+        }
+    }
+
+    fun addQuickNote(title: String, body: String) {
+        if (body.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.addQuickNote(title, body)
+        }
+    }
+
+    fun deleteQuickNote(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteQuickNote(id)
+        }
+    }
+
+    fun copyWorkingMemoryOtp(): Boolean {
+        val otp = app.workingContextMemory.snapshot.value.lastOtpCode
+        if (otp.isBlank()) return false
+        return app.dailyOsToolkit.copyToClipboard("BUDS AI OTP", otp).success
+    }
+
+    fun openOemAutoStartSettings(): Boolean = OemAutoStartHelper.openOemAutoStartSettings(app)
+
     override fun onCleared() {
         super.onCleared()
+        // CRITICAL HEADLESS GUARANTEE: Closing MainActivity or swiping BUDS AI from Recents
+        // must NEVER stop BudsAiVoiceService or tear down HeadlessAgentRuntime's service callbacks.
         confirmationTimerJob?.cancel()
         confirmationTimerJob = null
-        BudsAiVoiceService.onStopRequested = null
-        BudsAiVoiceService.onPauseRequested = null
-        BudsAiVoiceService.onResumeRequested = null
-        BudsAiVoiceService.onListenNowRequested = null
-        BudsAiVoiceService.onReleaseWakeMicRequested = null
-        BudsAiVoiceService.onHandoffReadyForCommand = null
-        BudsAiVoiceService.onCommandWatchdogTimeout = null
-        BudsAiVoiceService.onConfirmationApproveRequested = null
-        BudsAiVoiceService.onConfirmationNextRequested = null
-        BudsAiVoiceService.onConfirmationCancelRequested = null
-        app.bluetoothAudioManager.onConnectionChanged = null
         app.bluetoothManager.stopDiscovery()
-        app.smartPlaybackExecutor.stopLocalSongPlayback()
         wakeWordEngine.destroy()
         voiceEngine.destroy()
-        app.audioTtsEngine.stopSpeaking()
-        app.audioTtsEngine.releaseInputRouting()
-        BudsAiVoiceService.stop(app)
     }
 }

@@ -60,3 +60,52 @@ data class FavoriteAppEntity(
     val launchCount: Int = 0,
     val lastLaunchedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "voice_shortcuts")
+data class VoiceShortcutEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val triggerPhrase: String,
+    val normalizedTrigger: String,
+    val learnedAliasesCsv: String = "",
+    val targetType: String, // APP_LAUNCH, APP_SEARCH, APP_FORCE_STOP, LOCAL_FILE, SYSTEM_SETTING, MACRO, ROUTINE, CONTACT_CALL, CONTACT_SMS, YOUTUBE_PLAY
+    val targetValue: String,
+    val targetLabel: String,
+    val extraPayload: String = "",
+    val requireConfirmation: Boolean = false,
+    val allowInHandsFreeMode: Boolean = true,
+    val usageCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "recorded_macros")
+data class RecordedMacroEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val normalizedName: String,
+    val targetPackage: String = "",
+    val stepsJson: String,
+    val stepCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "smart_routines")
+data class SmartRoutineEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String = "",
+    val triggerType: String, // MANUAL, EARBUDS_CONNECT, EARBUDS_DISCONNECT, LOW_BATTERY, APP_OPEN, SCHEDULED_TIME
+    val triggerValue: String = "",
+    val actionsJson: String,
+    val isEnabled: Boolean = true,
+    val isBuiltIn: Boolean = false,
+    val lastTriggeredAt: Long = 0L
+)
+
+@Entity(tableName = "quick_notes")
+data class QuickNoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val body: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
